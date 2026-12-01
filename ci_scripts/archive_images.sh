@@ -281,7 +281,12 @@ for tag in ${dockerhub_repository_tag_list}; do
 
         # Loop through arch specific tags
         get_dockerhub_specific_tag_data "${repository}" "${tag}"
-        arch_list_for_tag=$(jq -r '.images[] | .architecture' "${api_output_file}")
+        # Skip "unknown" architecture entries: these are SLSA in-toto attestation
+        # manifests attached to the tag, not runnable images. The runner docker
+        # CLI cannot pull them ("unsupported media type application/vnd.in-toto+json"),
+        # which failed every archive attempt for such tags (e.g. pingfederate
+        # 13.0.5-alpine-flex, pipeline 3820193 on 2026-11-30).
+        arch_list_for_tag=$(jq -r '.images[] | .architecture | select(. != "unknown")' "${api_output_file}")
 
         for arch in ${arch_list_for_tag}; do
             echo "INFO: Archiving new tag ${tag}-${arch} to Artifactory"
