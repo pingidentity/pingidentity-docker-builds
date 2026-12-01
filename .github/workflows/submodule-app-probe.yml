@@ -1,0 +1,98 @@
+name: submodule app probe (ppds-helm-charts-bot)
+
+# One-shot probe for DEVHELP-48269 acceptance criterion #3: prove an
+# installation token for the extended ppds-helm-charts-bot App (ID 4699427)
+# can `git clone --recurse-submodules` this repo, fetching the
+# shared-configs submodule (ping-internal/cdi-shared-configs) over HTTPS.
+# Also proves token scope is limited to the two expected repos.
+# Dispatch-only. Needs docker-builds-test env secrets:
+#   SUBMODULE_APP_ID, SUBMODULE_APP_PRIVATE_KEY
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: app-token submodule clone (x86_64)
+    runs-on: ping-internal-x86
+    environment: docker-builds-test
+    timeout-minutes: 10
+    steps:
+      - name: Mint installation token from App credentials
+        id: mint
+        env:
+          APP_ID: ${{ secrets.SUBMODULE_APP_ID }}
+          APP_KEY: ${{ secrets.SUBMODULE_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          KEY_FILE="${RUNNER_TEMP}/app.pem"
+          printf '%s' "$APP_KEY" > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          now=$(date +%s)
+          header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+          payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64url)
+          signing="${header}.${payload}"
+          sig=$(printf '%s' "$signing" | openssl dgst -sha256 -sign "$KEY_FILE" -binary | b64url)
+          jwt="${signing}.${sig}"
+          rm -f "$KEY_FILE"
+
+          install_id=$(curl -sSf -H "Authorization: Bearer ${jwt}" -H "Accept: application/vnd.github+json" \
+            https://api.github.com/app/installations \
+            | jq -r '.[] | select(.account.login == "ping-internal") | .id' | head -1)
+          test -n "$install_id" && test "$install_id" != null
+          echo "installation_id=${install_id}" >> "$GITHUB_OUTPUT"
+
+          token=$(curl -sSf -X POST \
+            -H "Authorization: Bearer ${jwt}" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/app/installations/${install_id}/access_tokens" \
+            -d '{"repositories":["ppds-docker-builds","cdi-shared-configs"],"permissions":{"contents":"read"}}' \
+            | jq -r '.token')
+          test -n "$token" && test "$token" != null
+          echo "::add-mask::${token}"
+          echo "token=${token}" >> "$GITHUB_OUTPUT"
+
+      - name: Clone with submodules via app token
+        env:
+          TOKEN: ${{ steps.mint.outputs.token }}
+        run: |
+          set -euo pipefail
+          # .gitmodules pins the submodule as git@github-emu:... (SSH alias for
+          # the EMU host). Rewrite it to HTTPS-token for the clone; the
+          # production pipeline will need this same rewrite at cutover.
+          git config --global \
+            url."https://x-access-token:${TOKEN}@github.com/".insteadOf \
+            "git@github-emu:"
+          git config --global \
+            url."https://x-access-token:${TOKEN}@github.com/".insteadOf \
+            "ssh://git@github.com/"
+          work="${RUNNER_TEMP}/clone-check"
+          git clone --depth 1 --recurse-submodules \
+            "https://x-access-token:${TOKEN}@github.com/ping-internal/ppds-docker-builds.git" \
+            "$work"
+          # Strip the token out of the recorded origin URL before it can leak.
+          git -C "$work" remote set-url origin https://github.com/ping-internal/ppds-docker-builds.git
+
+          test -d "$work/shared-configs/.git" || test -n "$(ls -A "$work/shared-configs" 2>/dev/null)"
+          echo "shared-configs contents:"
+          ls -A "$work/shared-configs"
+          git -C "$work/shared-configs" rev-parse HEAD
+
+      - name: Negative scope test — token must NOT read other repos
+        env:
+          TOKEN: ${{ steps.mint.outputs.token }}
+        run: |
+          set -euo pipefail
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer ${TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/ping-internal/IssueOps)
+          echo "IssueOps GET -> HTTP ${code}"
+          if [ "$code" != 404 ] && [ "$code" != 403 ]; then
+            echo "FAIL: app token can read ping-internal/IssueOps (scope too wide)"
+            exit 1
+          fi
+          echo "PASS: token scoped to the two expected repos only"
