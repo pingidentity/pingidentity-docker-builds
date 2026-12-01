@@ -63,10 +63,12 @@ jobs:
           # .gitmodules pins the submodule as git@github-emu:... (SSH alias for
           # the EMU host). Rewrite it to HTTPS-token for the clone; the
           # production pipeline will need this same rewrite at cutover.
-          git config --global \
+          # --add is required: both rules share the same url.<base> section,
+          # and without it the second call replaces the first.
+          git config --global --add \
             url."https://x-access-token:${TOKEN}@github.com/".insteadOf \
             "git@github-emu:"
-          git config --global \
+          git config --global --add \
             url."https://x-access-token:${TOKEN}@github.com/".insteadOf \
             "ssh://git@github.com/"
           work="${RUNNER_TEMP}/clone-check"
