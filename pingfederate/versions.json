@@ -1,12 +1,12 @@
 {
-    "latest": "13.1.4",
+    "latest": "13.1.5",
     "versions": [
         {
-            "version": "13.1.4",
-            "preferredShim": "alpine:3.24.2",
+            "version": "13.1.5",
+            "preferredShim": "alpine:3.24.4",
             "shims": [
                 {
-                    "shim": "alpine:3.24.2",
+                    "shim": "alpine:3.24.4",
                     "preferredJVM": "al25",
                     "jvms": [
                         {
@@ -20,7 +20,7 @@
                     ]
                 },
                 {
-                    "shim": "redhat/ubi9-minimal:9.9-1793829856",
+                    "shim": "redhat/ubi9-minimal:9.9-1796160797",
                     "preferredJVM": "rl25",
                     "jvms": [
                         {
@@ -37,10 +37,10 @@
         },
         {
             "version": "13.0.6",
-            "preferredShim": "alpine:3.24.2",
+            "preferredShim": "alpine:3.24.4",
             "shims": [
                 {
-                    "shim": "alpine:3.24.2",
+                    "shim": "alpine:3.24.4",
                     "preferredJVM": "al21",
                     "jvms": [
                         {
@@ -54,7 +54,7 @@
                     ]
                 },
                 {
-                    "shim": "redhat/ubi9-minimal:9.9-1793829856",
+                    "shim": "redhat/ubi9-minimal:9.9-1796160797",
                     "preferredJVM": "rl21",
                     "jvms": [
                         {

@@ -61,7 +61,7 @@ default and every shipping product uses `al25`/`rl25`.** 17 and 21 exist for
 level inside the base images is base-pipeline-managed (weekly rebuild, floating tags).
 
 Shim base images are pinned in the product `versions.json` `shims[]` entries
-(`alpine:3.24.2`, `redhat/ubi9-minimal:9.8-...`) and in each product Dockerfile's
+(`alpine:3.24.4`, `redhat/ubi9-minimal:9.9-...`) and in each product Dockerfile's
 product-staging `FROM`. The Ping-provided base OS and base Java images themselves
 ship via the base image pipeline (floating OS-major tags). Changing a shim affects
 supply-chain posture; keep pins explicit and never use `latest`.
