@@ -391,7 +391,7 @@ COPY --from=final-staging ["/","/"]
 #- ```
 #- Server: pingdirectory:1636
 #- Username: administrator
-#- Password: 2FederateM0re
+#- Password: the PING_IDENTITY_PASSWORD value of your PingDirectory container
 #- ```
 #-
 #- > make sure you have an accessible PingDirectory running

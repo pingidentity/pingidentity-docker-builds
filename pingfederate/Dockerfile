@@ -334,8 +334,6 @@ ENV IMAGE_VERSION=${IMAGE_VERSION} \
 #-- The command that the entrypoint will execute in the foreground to
 #-- instantiate the container
     STARTUP_COMMAND="${SERVER_ROOT_DIR}/bin/run.sh" \
-#-- Specify a password for administrator user for interaction with admin API
-    PING_IDENTITY_PASSWORD="2FederateM0re" \
 #-- Files tailed once container has started
     TAIL_LOG_FILES="${SERVER_ROOT_DIR}/log/server.log ${SERVER_ROOT_DIR}/log/init.log" \
 
@@ -587,6 +585,7 @@ USER 9031:0
 #-            --env SERVER_PROFILE_URL=https://github.com/pingidentity/pingidentity-server-profiles.git \
 #-            --env SERVER_PROFILE_PATH=getting-started/pingfederate \
 #-            --env PING_IDENTITY_ACCEPT_EULA=YES \
+#-            --env PING_IDENTITY_PASSWORD=<choose-a-password> \
 #-            --env PING_IDENTITY_DEVOPS_USER \
 #-            --env PING_IDENTITY_DEVOPS_KEY \
 #-            --tmpfs /run/secrets \
@@ -602,4 +601,4 @@ USER 9031:0
 #- If using the command above with the embedded [server profile](https://devops.pingidentity.com/reference/config/), log in with:
 #- * https://localhost:9999/pingfederate/app
 #-   * Username: Administrator
-#-   * Password: 2FederateM0re
+#-   * Password: the value you supplied as PING_IDENTITY_PASSWORD (the container fails to start without it)

@@ -23,6 +23,13 @@ _setup_args_file="/tmp/setup-arguments.txt"
 
 check_external_url
 
+# The PAZ server and the Policy Editor must be configured with the same
+# decision-point shared secret (both read DECISION_POINT_SHARED_SECRET).
+# Images ship no default; fail fast when unset.
+if test -z "${DECISION_POINT_SHARED_SECRET}"; then
+    container_failure 183 "DECISION_POINT_SHARED_SECRET is not defined. Set it to the shared secret configured on the PingAuthorize server's decision point (the same value must be used by both the PingAuthorize server and this Policy Editor). Images no longer ship a default."
+fi
+
 if use_oidc_mode; then
     echo_green "Setting up PingAuthorize Policy Editor in OpenID Connect mode..."
     echo

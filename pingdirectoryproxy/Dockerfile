@@ -462,6 +462,7 @@ COPY --from=final-staging ["/","/"]
 #-            --env SERVER_PROFILE_URL=https://github.com/pingidentity/pingidentity-server-profiles.git \
 #-            --env SERVER_PROFILE_PATH=baseline/pingdirectoryproxy \
 #-            --env PING_IDENTITY_ACCEPT_EULA=YES \
+#-            --env PING_IDENTITY_PASSWORD=<choose-a-password> \
 #-            --env PING_IDENTITY_DEVOPS_USER \
 #-            --env PING_IDENTITY_DEVOPS_KEY \
 #-            --tmpfs /run/secrets \
@@ -498,7 +499,7 @@ COPY --from=final-staging ["/","/"]
 #- | LDAP Port       | 1389                              |
 #- | LDAP Base DN    | dc=example,dc=com                 |
 #- | Root Username   | cn=administrator                  |
-#- | Root Password   | 2FederateM0re                     |
+#- | Root Password   | your PING_IDENTITY_PASSWORD value (required; no default) |
 #-
 #- ## Stopping/Removing the container
 #- To stop the container:

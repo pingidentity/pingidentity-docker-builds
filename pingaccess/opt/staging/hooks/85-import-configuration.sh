@@ -16,6 +16,10 @@
 # shellcheck source=../../../../runtime/common/staging/hooks/pingcommon.lib.sh
 . "${HOOKS_DIR}/pingcommon.lib.sh"
 
+# Resolve the administrator password from PING_IDENTITY_PASSWORD or
+# PING_IDENTITY_PASSWORD_FILE (no image default).
+_pa_admin_password="$(get_value PING_IDENTITY_PASSWORD true)"
+
 if test -f "${STAGING_DIR}/instance/data/data.json"; then
     set -e
     echo_yellow "NOTE: PingAccess 6.1 natively supports data.json ingestion,"
@@ -33,7 +37,7 @@ if test -f "${STAGING_DIR}/instance/data/data.json"; then
             --silent \
             --write-out '%{http_code}' \
             --request POST \
-            --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+            --user "${ROOT_USER}:${_pa_admin_password}" \
             --header "Content-Type: application/json" \
             --header "X-Xsrf-Header: PingAccess" \
             --data @"${STAGING_DIR}/instance/data/data.json" \
@@ -62,7 +66,7 @@ if test -f "${STAGING_DIR}/instance/data/data.json"; then
                 --silent \
                 --write-out '%{http_code}' \
                 --request GET \
-                --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                --user "${ROOT_USER}:${_pa_admin_password}" \
                 --header "Content-Type: application/json" \
                 --header "X-Xsrf-Header: PingAccess" \
                 --output "${api_output_file}" \

@@ -245,20 +245,29 @@ _final() {
 trap _final EXIT
 
 ################################################################################
-# Build Bruno Environment Variables from exiting config maps ending in argument
-# passed
+# Build Bruno Environment Variables from existing config maps ending in first
+# argument passed, plus the chart-managed admin-password Secret (chart >= 0.18
+# moves PING_IDENTITY_PASSWORD out of the *-env-vars ConfigMaps into a Secret).
 #
 # Example:
-#   getBrunoEnvJson "-env-vars"
+#   getBrunoEnvJson "-env-vars" "${_helmRelease}"
 ################################################################################
 getBrunoEnvJson() {
     _search="${1}"
+    _helmRelease="${2}"
     _comma=""
 
     #
     # Get the list of candidate ConfigMap Names based on the search
     #
     _candidateCMs=$(kubectl get configmap "${NS_OPT[@]}" -o json | jq -r ".items[] | select(.metadata.name | test(\"$_search\")) | .metadata.name")
+
+    #
+    # Chart-managed admin-password Secret: <release>-admin-password, key
+    # PING_IDENTITY_PASSWORD (base64). Optional - absent when envs/vault/
+    # masterPassword supply the password instead.
+    #
+    _adminPwdSecret=$(kubectl get secret "${NS_OPT[@]}" -o json 2> /dev/null | jq -r ".items[] | select(.metadata.name == \"${_helmRelease}-admin-password\") | .metadata.name" | head -1)
 
     #
     # Start the json with basic info
@@ -285,6 +294,24 @@ getBrunoEnvJson() {
             _comma=","
         done
     done
+
+    #
+    # Admin password from the chart Secret (base64-decoded into the env json).
+    # Emits nothing when the Secret is absent (explicit envs / vault / legacy).
+    #
+    if test -n "${_adminPwdSecret}"; then
+        _adminPwd=$(kubectl get secret "${_adminPwdSecret}" "${NS_OPT[@]}" -o json | jq -r '.data.PING_IDENTITY_PASSWORD' | base64 -d)
+        if test -n "${_adminPwd}"; then
+            echo "${_comma}"
+            jq -n '{name:$name,value:$value,enabled:$enabled,type:$type}' \
+                --arg name "PING_IDENTITY_PASSWORD" \
+                --arg value "${_adminPwd}" \
+                --arg enabled "true" \
+                --arg type "text"
+
+            _comma=","
+        fi
+    fi
 
     #
     # End the Json
@@ -596,7 +623,7 @@ for _helmTest in ${_helmTests}; do
         _brunoEnvConfigMap="${_helmRelease}-generated.bruno-environment.json"
         _brunoEnvFile="${_tmpDir}/${_brunoEnvConfigMap}"
 
-        getBrunoEnvJson ".*-env-vars$" > "${_brunoEnvFile}"
+        getBrunoEnvJson ".*-env-vars$" "${_helmRelease}" > "${_brunoEnvFile}"
 
         kubectl delete configmap "${_brunoEnvConfigMap}" "${NS_OPT[@]}" 2> /dev/null > /dev/null
         kubectl create configmap "${_brunoEnvConfigMap}" "${NS_OPT[@]}" --from-file="file=${_brunoEnvFile}"

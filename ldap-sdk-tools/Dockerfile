@@ -334,7 +334,7 @@ COPY --from=final-staging ["/","/"]
 #- ## Use manage-certificates
 #- ### trusting certificates
 #- ```Bash
-#- PWD=2FederateM0re
+#- PWD=<password-for-the-target-directory>
 #- mkdir -p /tmp/hibp
 #- docker run -it --rm \
 #-   -v /tmp/hibp:/opt/out \

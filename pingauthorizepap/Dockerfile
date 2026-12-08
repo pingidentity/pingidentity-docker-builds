@@ -373,8 +373,10 @@ ENV IMAGE_VERSION=${IMAGE_VERSION} \
 #-- Hostname used for the REST API (deprecated, use `PING_EXTERNAL_BASE_URL` instead)
     REST_API_HOSTNAME="localhost" \
 
-#-- Defines the shared secret between PAZ and the Policy Editor
-    DECISION_POINT_SHARED_SECRET="2FederateM0re" \
+#-- Defines the shared secret between PAZ and the Policy Editor. Required:
+#-- images ship no default. The PAZ server's DECISION_POINT_SHARED_SECRET must
+#-- match this value (both sides read the same env name).
+    DECISION_POINT_SHARED_SECRET= \
 #-- When set to `false`, disables the default HTTP API caching in the Policy Manager, Trust Framework, and Test Suite
     PING_ENABLE_API_HTTP_CACHE=true \
 #-- When set to `true`, the container uses the provided policy database admin credentials
@@ -591,9 +593,9 @@ COPY --from=final-staging ["/","/"]
 #-            --env PING_POLICY_DB_SYNC=true \
 #-            --env PING_DB_CONNECTION_STRING=jdbc:postgresql://example.com:5432/my_pap_db \
 #-            --env PING_DB_ADMIN_USERNAME=pap_admin \
-#-            --env PING_DB_ADMIN_PASSWORD=2FederateM0re \
+#-            --env PING_DB_ADMIN_PASSWORD=<db-admin-password> \
 #-            --env PING_DB_APP_USERNAME=pap_user \
-#-            --env PING_DB_APP_PASSWORD=2FederateM0re \
+#-            --env PING_DB_APP_PASSWORD=<db-app-password> \
 #-            --publish 8443:1443 \
 #-            --detach \
 #-            --env PING_IDENTITY_ACCEPT_EULA=YES \

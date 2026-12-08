@@ -15,7 +15,7 @@
 ###############################################################################
 global:
   envs:
-    PING_IDENTITY_PASSWORD: 2FederateM0re
+    PING_IDENTITY_PASSWORD: pf-multi-admin-test-Pwd1
 
 pingfederate-admin:
   enabled: true
