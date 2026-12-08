@@ -352,9 +352,25 @@ ENV IMAGE_VERSION=${IMAGE_VERSION} \
     LICENSE_VERSION=${LICENSE_VERSION} \
 #-- PA_RUN_PA_OPERATIONAL_MODE will override this value for PingAccess 7.3 and later.
     OPERATIONAL_MODE="STANDALONE" \
+#-- Initial login handle for the FIRST-BOOT administrator only. PA 9.x seeds a
+#-- fresh install's administrator with this product-internal default (the PA
+#-- server reads neither PA_ADMIN_PASSWORD_INITIAL nor PING_IDENTITY_PASSWORD
+#-- when creating the first-boot admin); hook 83-change-password uses it to
+#-- authenticate once and immediately rotate the credential to
+#-- PING_IDENTITY_PASSWORD (or PING_IDENTITY_PASSWORD_FILE - required, images
+#-- ship no default administrator password). Deliberately retained while
+#-- sibling defaults (2FederateM0re) are removed: this value is a public,
+#-- documented product default (docs.pingidentity.com,
+#-- pa_accessing_the_admin_console) that the container cannot change, not a
+#-- configurable credential - it is never the end-state administrator password.
+#-- If the PA product later removes or replaces its first-boot default, update
+#-- this ENV and hook 83-change-password.sh together.
     PA_ADMIN_PASSWORD_INITIAL="2Access" \
-#-- Specify a password for administrator user for interaction with admin API
-    PING_IDENTITY_PASSWORD="2FederateM0re" \
+#-- Administrator password for the admin API (or PING_IDENTITY_PASSWORD_FILE).
+#-- Required: images ship no default password. Hook 83-change-password rotates
+#-- the first-boot administrator (seeded with PA_ADMIN_PASSWORD_INITIAL above)
+#-- to this value on every boot.
+    PING_IDENTITY_PASSWORD= \
 #-- The command that the entrypoint will execute in the foreground to
 #-- instantiate the container
     STARTUP_COMMAND="${SERVER_ROOT_DIR}/bin/run.sh" \
@@ -439,6 +455,7 @@ USER 9031:0
 #-            --env SERVER_PROFILE_URL=https://github.com/pingidentity/pingidentity-server-profiles.git \
 #-            --env SERVER_PROFILE_PATH=getting-started/pingaccess \
 #-            --env PING_IDENTITY_ACCEPT_EULA=YES \
+#-            --env PING_IDENTITY_PASSWORD=<choose-a-password> \
 #-            --env PING_IDENTITY_DEVOPS_USER \
 #-            --env PING_IDENTITY_DEVOPS_KEY \
 #-            --tmpfs /run/secrets \
@@ -455,4 +472,4 @@ USER 9031:0
 #-
 #- - https://localhost:9000
 #-   - Username: Administrator
-#-   - Password: 2FederateM0re
+#-   - Password: the PING_IDENTITY_PASSWORD value you supplied (the container fails to start without it)

@@ -4,6 +4,10 @@
 # shellcheck source=../../../../runtime/common/staging/hooks/pingcommon.lib.sh
 . "${HOOKS_DIR}/pingcommon.lib.sh"
 
+# Resolve the administrator password from PING_IDENTITY_PASSWORD or
+# PING_IDENTITY_PASSWORD_FILE (no image default).
+_pa_admin_password="$(get_value PING_IDENTITY_PASSWORD true)"
+
 pingaccess_private_port=${PA_ADMIN_PORT}
 test -n "${PA_ADMIN_PRIVATE_PORT_HTTPS}" && pingaccess_private_port=${PA_ADMIN_PRIVATE_PORT_HTTPS}
 
@@ -50,7 +54,7 @@ https_result_code=$(
         --write-out '%{http_code}' \
         --output "${pingaccess_api_out}" \
         --request GET \
-        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+        --user "${ROOT_USER}:${_pa_admin_password}" \
         -H "X-Xsrf-Header: PingAccess" \
         "https://localhost:${pingaccess_private_port}/pa-admin-api/v3/users/1" \
         2> /dev/null
@@ -64,7 +68,7 @@ if test "${https_result_code}" = "200"; then
     slaAccepted="$(jq -r '.slaAccepted' "${pingaccess_api_out}")"
     if test "${slaAccepted}" != "true"; then
         # Accepted the EULA
-        accept_administrator_eula "${PING_IDENTITY_PASSWORD}"
+        accept_administrator_eula "${_pa_admin_password}"
     fi
 else # Else attempt to authenticate with the default initial administrator password
     # Toggle on debug logging if DEBUG=true is set
@@ -91,7 +95,7 @@ else # Else attempt to authenticate with the default initial administrator passw
         accept_administrator_eula "${PA_ADMIN_PASSWORD_INITIAL}"
 
         # Change the administrator password
-        if test -n "${PING_IDENTITY_PASSWORD}"; then
+        if test -n "${_pa_admin_password}"; then
             echo "INFO: Changing administrator password"
 
             # Toggle on debug logging if DEBUG=true is set
@@ -105,7 +109,7 @@ else # Else attempt to authenticate with the default initial administrator passw
                     --request PUT \
                     --user "${ROOT_USER}:${PA_ADMIN_PASSWORD_INITIAL}" \
                     --header "X-Xsrf-Header: PingAccess" \
-                    --data '{"currentPassword": "'"${PA_ADMIN_PASSWORD_INITIAL}"'","newPassword": "'"${PING_IDENTITY_PASSWORD}"'"}' \
+                    --data '{"currentPassword": "'"${PA_ADMIN_PASSWORD_INITIAL}"'","newPassword": "'"${_pa_admin_password}"'"}' \
                     "https://localhost:${pingaccess_private_port}/pa-admin-api/v3/users/1/password" \
                     2> /dev/null
             )
@@ -119,8 +123,8 @@ else # Else attempt to authenticate with the default initial administrator passw
         else
             container_failure 83 "ERROR: PING_IDENTITY_PASSWORD is not defined"
         fi
-    else # Neither PING_IDENTITY_PASSWORD nor PA_ADMIN_PASSWORD_INITIAL authenticated. This is an error state.
-        container_failure 83 "ERROR: No valid administrator password found - Check variables PING_IDENTITY_PASSWORD and PA_ADMIN_PASSWORD_INITIAL"
+    else # Neither PING_IDENTITY_PASSWORD nor the image's first-boot default authenticated. This is an error state.
+        container_failure 83 "ERROR: No valid administrator password found. Set PING_IDENTITY_PASSWORD (or PING_IDENTITY_PASSWORD_FILE) to the desired administrator password - the image ships no default administrator credential (PA_ADMIN_PASSWORD_INITIAL is only the fixed product first-boot handle hook 83 rotates from, not a configurable credential). If this is not a fresh install, the prior administrator password differs from PING_IDENTITY_PASSWORD - supply the matching value or re-provision the instance."
     fi
 fi
 
