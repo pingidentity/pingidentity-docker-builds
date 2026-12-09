@@ -27,7 +27,7 @@ ARG TARGETARCH
 # LATEST_ALPINE_VERSION build-arg was retired with the carrier-image
 # mechanics in PDI-2523 — keep this pin in sync with build_foundation.sh
 # and the alpine shim pins in the versions.json files).
-FROM ${DEPS}alpine:3.24.2 AS product-staging
+FROM ${DEPS}alpine:3.24.4 AS product-staging
 
 # ARGS used in get-product-bits.sh RUN command
 ARG PRODUCT
@@ -334,7 +334,7 @@ COPY --from=final-staging ["/","/"]
 #- ## Use manage-certificates
 #- ### trusting certificates
 #- ```Bash
-#- PWD=2FederateM0re
+#- PWD=<password-for-the-target-directory>
 #- mkdir -p /tmp/hibp
 #- docker run -it --rm \
 #-   -v /tmp/hibp:/opt/out \

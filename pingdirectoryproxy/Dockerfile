@@ -28,7 +28,7 @@ ARG TARGETARCH
 # LATEST_ALPINE_VERSION build-arg was retired with the carrier-image
 # mechanics in PDI-2523 — keep this pin in sync with build_foundation.sh
 # and the alpine shim pins in the versions.json files).
-FROM ${DEPS}alpine:3.24.2 AS product-staging
+FROM ${DEPS}alpine:3.24.4 AS product-staging
 
 # ARGS used in get-product-bits.sh RUN command
 ARG ARTIFACTORY_URL
@@ -462,6 +462,7 @@ COPY --from=final-staging ["/","/"]
 #-            --env SERVER_PROFILE_URL=https://github.com/pingidentity/pingidentity-server-profiles.git \
 #-            --env SERVER_PROFILE_PATH=baseline/pingdirectoryproxy \
 #-            --env PING_IDENTITY_ACCEPT_EULA=YES \
+#-            --env PING_IDENTITY_PASSWORD=<choose-a-password> \
 #-            --env PING_IDENTITY_DEVOPS_USER \
 #-            --env PING_IDENTITY_DEVOPS_KEY \
 #-            --tmpfs /run/secrets \
@@ -498,7 +499,7 @@ COPY --from=final-staging ["/","/"]
 #- | LDAP Port       | 1389                              |
 #- | LDAP Base DN    | dc=example,dc=com                 |
 #- | Root Username   | cn=administrator                  |
-#- | Root Password   | 2FederateM0re                     |
+#- | Root Password   | your PING_IDENTITY_PASSWORD value (required; no default) |
 #-
 #- ## Stopping/Removing the container
 #- To stop the container:

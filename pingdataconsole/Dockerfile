@@ -27,7 +27,7 @@ ARG TARGETARCH
 # LATEST_ALPINE_VERSION build-arg was retired with the carrier-image
 # mechanics in PDI-2523 — keep this pin in sync with build_foundation.sh
 # and the alpine shim pins in the versions.json files).
-FROM ${DEPS}alpine:3.24.2 AS product-staging
+FROM ${DEPS}alpine:3.24.4 AS product-staging
 
 # ARGS used in get-product-bits.sh RUN command
 ARG ARTIFACTORY_URL
@@ -391,7 +391,7 @@ COPY --from=final-staging ["/","/"]
 #- ```
 #- Server: pingdirectory:1636
 #- Username: administrator
-#- Password: 2FederateM0re
+#- Password: the PING_IDENTITY_PASSWORD value of your PingDirectory container
 #- ```
 #-
 #- > make sure you have an accessible PingDirectory running

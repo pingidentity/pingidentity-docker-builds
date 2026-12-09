@@ -16,6 +16,10 @@
 # shellcheck source=../../../../runtime/common/staging/hooks/pingcommon.lib.sh
 . "${HOOKS_DIR}/pingcommon.lib.sh"
 
+# Resolve the administrator password from PING_IDENTITY_PASSWORD or
+# PING_IDENTITY_PASSWORD_FILE (no image default).
+_pa_admin_password="$(get_value PING_IDENTITY_PASSWORD true)"
+
 api_output_file=$(mktemp)
 engine_configuration_zip_file=$(mktemp)
 pa_host=${PA_CONSOLE_HOST}
@@ -28,7 +32,7 @@ test -n "${PA_ADMIN_PRIVATE_PORT_HTTPS}" && pa_port=${PA_ADMIN_PRIVATE_PORT_HTTP
 pa_curl() {
     _curl \
         --insecure \
-        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+        --user "${ROOT_USER}:${_pa_admin_password}" \
         --header "X-Xsrf-Header: PingAccess" \
         --output "${api_output_file}" \
         "${@}"
@@ -147,7 +151,7 @@ if test -n "${OPERATIONAL_MODE}" && test "${OPERATIONAL_MODE}" = "CLUSTERED_ENGI
             curl \
                 --insecure \
                 --request DELETE \
-                --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                --user "${ROOT_USER}:${_pa_admin_password}" \
                 --header "X-Xsrf-Header: PingAccess" \
                 --output "${api_output_file}" \
                 --write-out '%{http_code}' \
@@ -168,7 +172,7 @@ if test -n "${OPERATIONAL_MODE}" && test "${OPERATIONAL_MODE}" = "CLUSTERED_ENGI
         curl \
             --insecure \
             --request POST \
-            --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+            --user "${ROOT_USER}:${_pa_admin_password}" \
             --header "X-Xsrf-Header: PingAccess" \
             --output "${api_output_file}" \
             --write-out '%{http_code}' \
@@ -193,7 +197,7 @@ if test -n "${OPERATIONAL_MODE}" && test "${OPERATIONAL_MODE}" = "CLUSTERED_ENGI
         curl \
             --insecure \
             --request POST \
-            --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+            --user "${ROOT_USER}:${_pa_admin_password}" \
             --header "X-Xsrf-Header: PingAccess" \
             --output "${engine_configuration_zip_file}" \
             --write-out '%{http_code}' \

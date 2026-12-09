@@ -1,30 +1,37 @@
 #!/usr/bin/env sh
 # Copyright © 2026 Ping Identity Corporation
 
+# Admin-side liveness is unauthenticated (PF-parity): the /tmp/ready file,
+# written by 80-post-start.sh only after the post-start chain (heartbeat wait,
+# import/default-cluster setup) completed, gates the check; then the
+# unauthenticated heartbeat endpoint on the admin port signals that the admin
+# runtime is serving. The admin API used to be probed with an authenticated
+# curl, but gating liveness on credential state is an anti-pattern: any
+# out-of-band password rotation made the probe 401 -> kubelet kill -> restart
+# loop. This also removes the image-side runtime dependency on
+# PING_IDENTITY_PASSWORD.
+#
+# The private admin port override is honored the same way the hooks
+# (83-change-password.sh, 81-after-start-process.sh, 51-add-engine.sh) honor
+# it; a plain heartbeat works on both ports.
 case "${OPERATIONAL_MODE}" in
     "CLUSTERED_CONSOLE" | "STANDALONE")
         # Check for empty ready file created by the 80-post-start hooks when PA is considered ready. If not present, fail health check.
         if ! test -f /tmp/ready; then
             exit 1
-        elif test -f "${STAGING_DIR}/instance/data/data.json" && test -f "${STAGING_DIR}/instance/conf/pa.jwk"; then
-            curl \
-                --insecure \
-                --silent \
-                --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
-                --header "Content-Type: application/json" \
-                --header "X-Xsrf-Header: PingAccess" \
-                "https://127.0.0.1:${PA_ADMIN_PORT}/pa-admin-api/v3/config/import/workflows" | jq '.items[-1].status' | grep "Complete"
-            exit $?
-        else
-            curl \
-                --insecure \
-                --silent \
-                --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
-                --header "Content-Type: application/json" \
-                --header "X-Xsrf-Header: PingAccess" \
-                "https://127.0.0.1:${PA_ADMIN_PORT}/pa-admin-api/v3/version"
-            exit $?
         fi
+        _pa_admin_port="${PA_ADMIN_PORT}"
+        test -n "${PA_ADMIN_PRIVATE_PORT_HTTPS}" && _pa_admin_port="${PA_ADMIN_PRIVATE_PORT_HTTPS}"
+        curl -sS -o /dev/null -k "https://127.0.0.1:${_pa_admin_port}/pa/heartbeat.ping"
+        if test ${?} -ne 0; then
+            # the health check must return 0 for healthy, 1 otherwise
+            # but not any other code so we catch the curl return code and
+            # change any non-zero code to 1
+            # https://docs.docker.com/engine/reference/builder/#healthcheck
+            exit 1
+        fi
+        # curl succeeded, signal healthy
+        exit 0
         ;;
     "CLUSTERED_ENGINE" | "CLUSTERED_CONSOLE_REPLICA")
         curl -sS -o /dev/null -k "https://127.0.0.1:${PA_ENGINE_PORT}/pa/heartbeat.ping"

@@ -4,6 +4,10 @@
 # shellcheck source=../../../../runtime/common/staging/hooks/pingcommon.lib.sh
 . "${HOOKS_DIR}/pingcommon.lib.sh"
 
+# Resolve the administrator password from PING_IDENTITY_PASSWORD or
+# PING_IDENTITY_PASSWORD_FILE (no image default).
+_pa_admin_password="$(get_value PING_IDENTITY_PASSWORD true)"
+
 pingaccess_private_hostname=${PA_CONSOLE_HOST}
 test -n "${PA_ADMIN_PRIVATE_HOSTNAME}" && pingaccess_private_hostname=${PA_ADMIN_PRIVATE_HOSTNAME}
 
@@ -44,7 +48,7 @@ else
             --write-out '%{http_code}' \
             --output "${pingaccess_api_out}" \
             --request GET \
-            --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+            --user "${ROOT_USER}:${_pa_admin_password}" \
             --header "X-Xsrf-Header: PingAccess" \
             "https://localhost:${pingaccess_private_port}/pa-admin-api/v3/config/import/workflows" \
             2> /dev/null
@@ -81,7 +85,7 @@ else
                         --insecure \
                         --silent \
                         --request POST \
-                        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                        --user "${ROOT_USER}:${_pa_admin_password}" \
                         --header "X-Xsrf-Header: PingAccess" \
                         --output "${pingaccess_api_out}" \
                         --write-out '%{http_code}' \
@@ -116,7 +120,7 @@ else
                         --insecure \
                         --silent \
                         --request PUT \
-                        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                        --user "${ROOT_USER}:${_pa_admin_password}" \
                         --header "X-Xsrf-Header: PingAccess" \
                         --write-out '%{http_code}' \
                         --output "${pingaccess_api_out}" \
@@ -140,7 +144,7 @@ else
                         --insecure \
                         --silent \
                         --request PUT \
-                        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                        --user "${ROOT_USER}:${_pa_admin_password}" \
                         --header "X-Xsrf-Header: PingAccess" \
                         --write-out '%{http_code}' \
                         --output "${pingaccess_api_out}" \
@@ -164,7 +168,7 @@ else
                         --insecure \
                         --silent \
                         --request PUT \
-                        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                        --user "${ROOT_USER}:${_pa_admin_password}" \
                         --header "X-Xsrf-Header: PingAccess" \
                         --write-out '%{http_code}' \
                         --output "${pingaccess_api_out}" \
@@ -187,7 +191,7 @@ else
                         --insecure \
                         --silent \
                         --request PUT \
-                        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                        --user "${ROOT_USER}:${_pa_admin_password}" \
                         --header "X-Xsrf-Header: PingAccess" \
                         --write-out '%{http_code}' \
                         --output "${pingaccess_api_out}" \
@@ -210,7 +214,7 @@ else
                         --insecure \
                         --silent \
                         --request PUT \
-                        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                        --user "${ROOT_USER}:${_pa_admin_password}" \
                         --header "X-Xsrf-Header: PingAccess" \
                         --write-out '%{http_code}' \
                         --output "${pingaccess_api_out}" \
@@ -237,7 +241,7 @@ else
                         --insecure \
                         --silent \
                         --request PUT \
-                        --user "${ROOT_USER}:${PING_IDENTITY_PASSWORD}" \
+                        --user "${ROOT_USER}:${_pa_admin_password}" \
                         --header "X-Xsrf-Header: PingAccess" \
                         --write-out '%{http_code}' \
                         --output "${pingaccess_api_out}" \

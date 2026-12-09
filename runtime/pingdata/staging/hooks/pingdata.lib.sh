@@ -72,10 +72,18 @@ buildPasswordFileOptions() {
 
     export_container_env ROOT_USER_PASSWORD_FILE ADMIN_USER_PASSWORD_FILE ENCRYPTION_PASSWORD_FILE
 
-    # If PING_IDENTITY_PASSWORD has no value, give it one here. This ensures that we aren't
-    # trying to use password files with no contents.
+    # Resolve PING_IDENTITY_PASSWORD, falling back to PING_IDENTITY_PASSWORD_FILE.
+    # No literal default is applied here: images must not carry a built-in
+    # password. Setup fails fast when neither the variable nor pre-provisioned
+    # password files supply one.
+    PING_IDENTITY_PASSWORD="$(get_value PING_IDENTITY_PASSWORD true)"
+
     if test -z "${PING_IDENTITY_PASSWORD}"; then
-        PING_IDENTITY_PASSWORD=2FederateM0re
+        if test -f "${ROOT_USER_PASSWORD_FILE}" && test -f "${ADMIN_USER_PASSWORD_FILE}"; then
+            echo_yellow "PING_IDENTITY_PASSWORD is not defined. Using pre-provisioned password files."
+        else
+            container_failure 183 "PING_IDENTITY_PASSWORD is not defined and no pre-provisioned password files were found. Provide PING_IDENTITY_PASSWORD or PING_IDENTITY_PASSWORD_FILE (images no longer ship a default password)."
+        fi
     fi
 
     # Create the possible PASSWORD_FILEs if they don't already exist
@@ -83,16 +91,21 @@ buildPasswordFileOptions() {
     #   ROOT_USER_PASSWORD_FILE
     #   ENCRYPTION_PASSWORD_FILE
     #   ADMIN_USER_PASSWORD_FILE
+    #
+    # Files are only auto-created from PING_IDENTITY_PASSWORD. With no
+    # password value, a missing ENCRYPTION_PASSWORD_FILE is fine: setup then
+    # encrypts data with a random passphrase (getEncryptionOption base branch)
+    # rather than an empty one.
 
-    if test -n "${ROOT_USER_PASSWORD_FILE}" && ! test -f "${ROOT_USER_PASSWORD_FILE}"; then
+    if test -n "${PING_IDENTITY_PASSWORD}" && test -n "${ROOT_USER_PASSWORD_FILE}" && ! test -f "${ROOT_USER_PASSWORD_FILE}"; then
         mkdir -p "$(dirname "${ROOT_USER_PASSWORD_FILE}")"
         echo "${PING_IDENTITY_PASSWORD}" > "${ROOT_USER_PASSWORD_FILE}"
     fi
-    if test -n "${ENCRYPTION_PASSWORD_FILE}" && ! test -f "${ENCRYPTION_PASSWORD_FILE}"; then
+    if test -n "${PING_IDENTITY_PASSWORD}" && test -n "${ENCRYPTION_PASSWORD_FILE}" && ! test -f "${ENCRYPTION_PASSWORD_FILE}"; then
         mkdir -p "$(dirname "${ENCRYPTION_PASSWORD_FILE}")"
         echo "${PING_IDENTITY_PASSWORD}" > "${ENCRYPTION_PASSWORD_FILE}"
     fi
-    if test -n "${ADMIN_USER_PASSWORD_FILE}" && ! test -f "${ADMIN_USER_PASSWORD_FILE}"; then
+    if test -n "${PING_IDENTITY_PASSWORD}" && test -n "${ADMIN_USER_PASSWORD_FILE}" && ! test -f "${ADMIN_USER_PASSWORD_FILE}"; then
         mkdir -p "$(dirname "${ADMIN_USER_PASSWORD_FILE}")"
         echo "${PING_IDENTITY_PASSWORD}" > "${ADMIN_USER_PASSWORD_FILE}"
     fi
