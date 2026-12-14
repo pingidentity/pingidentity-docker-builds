@@ -85,7 +85,11 @@ its contents.
 ## Cleanup and reruns
 
 Temporary per-architecture edge tags are deleted from both registries after
-successful aggregate publication. For the controlled SBOM path, an exit trap
+successful aggregate publication. Artifactory cleanup deletes only
+`artifactory/docker-builds/<product>/<tag>/list.manifest.json` and verifies that
+a subsequent GET returns 404. The Docker delete-by-tag API can return success
+without removing tags whose child manifests are shared by an aggregate; it is
+not used as cleanup evidence. For the controlled SBOM path, an exit trap
 also removes already-processed temporary tags when aggregate generation,
 verification, signing or attestation fails. A failed run remains failed. A rerun
 must include the build stage so new per-arch tags and same-run SBOM artifacts are

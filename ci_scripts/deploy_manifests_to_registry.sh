@@ -95,15 +95,26 @@ delete_dockerhub_tag() {
 }
 
 delete_artifactory_tag() {
-    local tag="${1}" http_response_code
-    http_response_code=$(curl --silent --show-error --request "DELETE" --write-out '%{http_code}' --output "/dev/null" --header "Authorization: Bearer ${ARTIFACTORY_AUTH_TOKEN}" "${ARTIFACTORY_SHORT_URL}/api/docker/docker-builds/v2/${product_to_deploy}/manifests/${tag}")
+    local tag="${1}" http_response_code tag_manifest
+    tag_manifest="${ARTIFACTORY_SHORT_URL}/artifactory/docker-builds/${product_to_deploy}/${tag}/list.manifest.json"
+    # Artifactory's Docker delete-by-tag endpoint returns success without
+    # un-tagging shared child manifests. Delete only the tag's metadata file;
+    # digest-addressed children must remain available to the final aggregate.
+    http_response_code=$(curl --silent --show-error --request "DELETE" --write-out '%{http_code}' --output "/dev/null" --header "Authorization: Bearer ${ARTIFACTORY_AUTH_TOKEN}" "${tag_manifest}")
     case "${http_response_code}" in
-        200 | 202 | 204 | 404) echo "Successfully deleted Artifactory tag: ${tag}" ;;
+        200 | 202 | 204 | 404) ;;
         *)
             echo_red "${http_response_code}: Unable to delete Artifactory tag: ${tag}"
             return 1
             ;;
     esac
+    # A successful DELETE status alone is not evidence of tag removal.
+    http_response_code=$(curl --silent --show-error --write-out '%{http_code}' --output "/dev/null" --header "Authorization: Bearer ${ARTIFACTORY_AUTH_TOKEN}" "${tag_manifest}")
+    if test "${http_response_code}" != "404"; then
+        echo_red "Artifactory tag still present after deletion: ${tag} (GET ${http_response_code})"
+        return 1
+    fi
+    echo "Successfully deleted Artifactory tag: ${tag}"
 }
 
 # Invoked indirectly by the EXIT trap.
