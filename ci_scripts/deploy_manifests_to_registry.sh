@@ -80,7 +80,7 @@ create_manifest_and_push() {
 
     # Extract the pushed OCI index digest. grep | head exit status is intentionally ignored —
     # this script does not set pipefail. head -1 takes the pushed digest; --purge delete-
-    # confirmation tokens appear after it. See pre-merge verification gate in PDI-2432.
+    # confirmation tokens appear after it.
     LAST_PUSHED_DIGEST=$(printf '%s\n' "${push_out}" | grep -Eo 'sha256:[0-9a-f]{64}' | head -1)
     test -z "${LAST_PUSHED_DIGEST}" &&
         echo_yellow "WARN: no sha256 digest found in push output for ${ref}; dedup signing guard disabled for this tag"

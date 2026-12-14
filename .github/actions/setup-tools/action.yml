@@ -1,0 +1,197 @@
+name: Set up docker-builds CI tools
+description: >-
+  Install and verify the tools the docker-builds pipeline needs on ARC runners
+  (PDI-2398: no custom runner images; install on the fly). Mirrors
+  ppds-helm-charts setup-tools plus docker/dind-adjacent extras.
+inputs:
+  helm-version:
+    description: Helm version to install when Helm is unavailable or mismatched
+    required: false
+    default: '4.2.4'
+  shfmt-version:
+    description: shfmt release version to install when shfmt is unavailable
+    required: false
+    default: '3.13.1'
+  shellcheck-version:
+    description: shellcheck release version to install when shellcheck is unavailable
+    required: false
+    default: '0.11.0'
+  kubectl-version:
+    description: kubectl minor stream to install when kubectl is unavailable
+    required: false
+    default: '1.36.3'
+  awscli-version:
+    description: AWS CLI version to install when AWS CLI is unavailable or mismatched
+    required: false
+    default: '2.36.41'
+  cosign-version:
+    description: cosign version to install (matches the docker-builds-runner image, see v1-image-signing KB)
+    required: false
+    default: '3.0.6'
+  install-docker-tools:
+    description: Install docker CLI, compose plugin, and the ECR credential helper (build/deploy/archive jobs only; test-only jobs can skip)
+    required: false
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - name: Install base packages
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo 'setup-tools: checking base packages'
+        missing=()
+        for package in jq gettext-base libxml2-utils xz-utils; do
+          case "$package" in
+            jq) command_name=jq ;;
+            gettext-base) command_name=envsubst ;;
+            libxml2-utils) command_name=xmllint ;;
+          esac
+          command -v "$command_name" >/dev/null 2>&1 || missing+=("$package")
+        done
+        if [ "${#missing[@]}" -gt 0 ]; then
+          echo "setup-tools: installing base packages: ${missing[*]}"
+          timeout 180s sudo apt-get update -o Acquire::Retries=2
+          timeout 180s sudo apt-get install --no-install-recommends -y "${missing[@]}"
+        else
+          echo 'setup-tools: base packages already available'
+        fi
+        echo 'setup-tools: base packages complete'
+
+    - name: Install Helm
+      shell: bash
+      env:
+        HELM_VERSION: ${{ inputs.helm-version }}
+      run: |
+        set -euo pipefail
+        echo "setup-tools: checking Helm ${HELM_VERSION}"
+        if command -v helm >/dev/null 2>&1 && helm version --template '{{.Version}}' 2>/dev/null | grep -q "v${HELM_VERSION}$"; then
+          echo 'setup-tools: Helm already available'
+          exit 0
+        fi
+        arch=$(uname -m); case "$arch" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo "Unsupported arch $arch" >&2; exit 1 ;; esac
+        archive="helm-v${HELM_VERSION}-linux-${arch}.tar.gz"
+        timeout 120s curl --fail --silent --show-error --location "https://get.helm.sh/${archive}" --output "$RUNNER_TEMP/$archive"
+        tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+        sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm
+        helm version
+        echo 'setup-tools: Helm complete'
+
+    - name: Install AWS CLI
+      shell: bash
+      env:
+        AWSCLI_VERSION: ${{ inputs.awscli-version }}
+      run: |
+        set -euo pipefail
+        echo "setup-tools: checking AWS CLI ${AWSCLI_VERSION}"
+        if command -v aws >/dev/null 2>&1 && aws --version 2>/dev/null | grep -q "${AWSCLI_VERSION}"; then
+          echo 'setup-tools: AWS CLI already available'
+          exit 0
+        fi
+        arch=$(uname -m); case "$arch" in x86_64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; *) echo "Unsupported arch $arch" >&2; exit 1 ;; esac
+        timeout 180s curl --fail --silent --show-error --location \
+          "https://awscli.amazonaws.com/awscli-exe-linux-${arch}.zip" --output "$RUNNER_TEMP/awscliv2.zip"
+        unzip -q -o "$RUNNER_TEMP/awscliv2.zip" -d "$RUNNER_TEMP"
+        sudo "$RUNNER_TEMP/aws/install" --update
+        aws --version
+        echo 'setup-tools: AWS CLI complete'
+
+    - name: Install kubectl
+      shell: bash
+      env:
+        KUBECTL_VERSION: ${{ inputs.kubectl-version }}
+      run: |
+        set -euo pipefail
+        echo "setup-tools: checking kubectl ${KUBECTL_VERSION}"
+        if command -v kubectl >/dev/null 2>&1 && kubectl version --client=true -o json 2>/dev/null | jq -re ".clientVersion.gitVersion == \"v${KUBECTL_VERSION}\"" >/dev/null; then
+          echo 'setup-tools: kubectl already available'
+          exit 0
+        fi
+        arch=$(uname -m); case "$arch" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo "Unsupported arch $arch" >&2; exit 1 ;; esac
+        timeout 120s curl --fail --silent --show-error --location \
+          "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/${arch}/kubectl" --output /tmp/kubectl
+        sudo install -m 0755 /tmp/kubectl /usr/local/bin/kubectl
+        kubectl version --client=true
+        echo 'setup-tools: kubectl complete'
+
+    - name: Install shellcheck
+      shell: bash
+      env:
+        SHELLCHECK_VERSION: ${{ inputs.shellcheck-version }}
+      run: |
+        set -euo pipefail
+        echo "setup-tools: checking shellcheck ${SHELLCHECK_VERSION}"
+        if command -v shellcheck >/dev/null 2>&1 && shellcheck --version 2>/dev/null | grep -q "${SHELLCHECK_VERSION}"; then
+          echo 'setup-tools: shellcheck already available'
+          exit 0
+        fi
+        arch=$(uname -m); case "$arch" in x86_64) arch=x86_64 ;; aarch64|arm64) arch=aarch64 ;; *) echo "Unsupported arch $arch" >&2; exit 1 ;; esac
+        timeout 120s curl --fail --silent --show-error --location \
+          "https://github.com/koalaman/shellcheck/releases/download/v${SHELLCHECK_VERSION}/shellcheck-v${SHELLCHECK_VERSION}.linux.${arch}.tar.xz" \
+          --output "$RUNNER_TEMP/shellcheck.tar.xz"
+        tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+        sudo install -m 0755 "$RUNNER_TEMP/shellcheck-v${SHELLCHECK_VERSION}/shellcheck" /usr/local/bin/shellcheck
+        shellcheck --version | head -2
+        echo 'setup-tools: shellcheck complete'
+
+    - name: Install shfmt
+      shell: bash
+      env:
+        SHFMT_VERSION: ${{ inputs.shfmt-version }}
+      run: |
+        set -euo pipefail
+        echo "setup-tools: checking shfmt ${SHFMT_VERSION}"
+        if command -v shfmt >/dev/null 2>&1 && shfmt --version 2>/dev/null | grep -q "v${SHFMT_VERSION}"; then
+          echo 'setup-tools: shfmt already available'
+          exit 0
+        fi
+        arch=$(uname -m); case "$arch" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo "Unsupported arch $arch" >&2; exit 1 ;; esac
+        timeout 120s curl --fail --silent --show-error --location \
+          "https://github.com/mvdan/sh/releases/download/v${SHFMT_VERSION}/shfmt_v${SHFMT_VERSION}_linux_${arch}" \
+          --output /tmp/shfmt
+        sudo install -m 0755 /tmp/shfmt /usr/local/bin/shfmt
+        shfmt --version
+        echo 'setup-tools: shfmt complete'
+
+    - name: Install cosign
+      shell: bash
+      env:
+        COSIGN_VERSION: ${{ inputs.cosign-version }}
+      run: |
+        set -euo pipefail
+        echo "setup-tools: checking cosign ${COSIGN_VERSION}"
+        if command -v cosign >/dev/null 2>&1 && cosign version 2>/dev/null | grep -q "v${COSIGN_VERSION}"; then
+          echo 'setup-tools: cosign already available'
+          exit 0
+        fi
+        arch=$(uname -m); case "$arch" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo "Unsupported arch $arch" >&2; exit 1 ;; esac
+        timeout 120s curl --fail --silent --show-error --location \
+          "https://github.com/sigstore/cosign/releases/download/v${COSIGN_VERSION}/cosign-linux-${arch}" \
+          --output /tmp/cosign
+        sudo install -m 0755 /tmp/cosign /usr/local/bin/cosign
+        cosign version
+        echo 'setup-tools: cosign complete'
+
+    - name: Install docker CLI + compose + ECR credential helper
+      if: ${{ inputs.install-docker-tools == 'true' }}
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo 'setup-tools: checking docker tooling'
+        if ! command -v docker >/dev/null 2>&1; then
+          # Prefer distro docker.io CLI (daemon comes from the dind service container)
+          timeout 180s sudo apt-get update -o Acquire::Retries=2
+          timeout 180s sudo apt-get install --no-install-recommends -y docker.io
+        fi
+        docker --version
+        # No compose: no pipeline script uses it (only the legacy before_script
+        # check, which is GitLab-runner parity, not a runtime need).
+        if ! command -v docker-credential-ecr-login >/dev/null 2>&1; then
+          arch=$(uname -m); case "$arch" in x86_64) arch=amd64 ;; aarch64|arm64) arch=arm64 ;; *) echo "Unsupported arch $arch" >&2; exit 1 ;; esac
+          timeout 120s curl --fail --silent --show-error --location \
+            "https://amazon-ecr-credential-helper-releases.s3.amazonaws.com/0.10.1/linux-${arch}/docker-credential-ecr-login" \
+            --output /tmp/docker-credential-ecr-login
+          sudo install -m 0755 /tmp/docker-credential-ecr-login /usr/local/bin/docker-credential-ecr-login
+        fi
+        docker-credential-ecr-login version 2>/dev/null || true
+        echo 'setup-tools: docker tooling complete'

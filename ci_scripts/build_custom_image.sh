@@ -156,7 +156,7 @@ if test -n "${zip_download_url}"; then
 fi
 
 # Clean up local docker caches, then build the product image directly
-# (inlined from the retired ci_scripts/serial_build.sh, PDI-2524).
+# (inlined from the retired ci_scripts/serial_build.sh).
 "${CI_SCRIPTS_DIR}/cleanup_docker.sh" full
 test "${?}" -ne 0 && echo "ERROR: cleanup_docker.sh failed" && exit 1
 

@@ -5,7 +5,7 @@
 #
 # Ping Identity DevOps - CI scripts
 #
-# Per-image hand content for deploy_docs.sh (PDI-2517).
+# Per-image hand content for deploy_docs.sh.
 #
 # Sourced by deploy_docs.sh: IMG_* are set here and consumed there (SC2034
 # false positives); IMG_RELATED bodies are single-quoted AsciiDoc with

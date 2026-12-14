@@ -6,7 +6,7 @@ set -x
 _osID=$(awk '$0~/^ID=/ {split($1,id,"="); gsub(/"/,"",id[2]); print id[2];}' < /etc/os-release 2> /dev/null)
 
 # A failed package install must fail the build. Without this, a flaky mirror
-# produces a green build with missing packages (PDI-2512).
+# produces a green build with missing packages.
 _fail() {
     echo "ERROR: install_deps.sh: $*" >&2
     exit 1
@@ -29,7 +29,7 @@ case "${_osID}" in
 
         # The apk database (/lib/apk/db/installed) was formerly removed
         # and is now intentionally retained to align with v2/flex
-        # CVE scanners read the package inventory from it. (PDI-2480)
+        # CVE scanners read the package inventory from it.
 
         # Create user in root group (if necessary)
         getent passwd 9031 > /dev/null 2>&1 || adduser --uid 9031 --ingroup root --disabled-password --shell /bin/false ping

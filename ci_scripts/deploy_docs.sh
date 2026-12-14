@@ -4,8 +4,8 @@
 #
 # Ping Identity DevOps - CI scripts
 #
-# This script parses Dockerfiles and hooks to create AsciiDoc docs
-# (PDI-2517), staged for the Antora portal repo (docs-devops-getting-started).
+# This script parses Dockerfiles and hooks to create AsciiDoc docs for the
+# Antora portal repo.
 #
 # Output layout mirrors the portal:
 #   ${OUTPUT_DIR}/docker-images/<image>/README.adoc
@@ -92,7 +92,7 @@ append_footer() {
 # Append the page header: = title, :description:, then the hand intro prose
 # and (when the map defines one) the Related Docker Images section. Page
 # shape is fixed — no intro heading (the = title is the only title), all
-# fixed sections at == (PDI-2518 alignment).
+# fixed sections at ==.
 #
 append_page_header() {
     _dockerImage="${1}"

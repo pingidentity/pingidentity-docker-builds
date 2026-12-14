@@ -1,0 +1,198 @@
+name: Reusable helm test (smoke / integration)
+
+# Runs ci_scripts/run_helm_smoke.sh or run_helm_integration.sh for one product
+# or topology on the shared helm test clusters, inside a fixed pool namespace
+# (namespace-create is denied by design — DEVHELP-46903 pool model).
+#
+# GitLab parity notes:
+# - GitLab created per-run dbt-* namespaces (run_helm_tests.sh:402) — NOT
+#   permitted under pool RBAC. The pool namespace replaces them; per-test
+#   isolation inside the pool comes from Helm release-name prefixes
+#   (--namespace-suffix) which run_helm_tests.sh already supports.
+# - GitLab final-stage cleanup_kubernetes.sh deleted dbt-* namespaces; under
+#   the pool model the in-pool artifacts cleanup below replaces it.
+
+on:
+  workflow_call:
+    inputs:
+      product:
+        description: Product name (smoke) or topology name (integration)
+        required: true
+        type: string
+      test_mode:
+        description: smoke | integration
+        required: true
+        type: string
+      expected_arch:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  helm-test:
+    name: ${{ inputs.test_mode }} ${{ inputs.product }} (${{ inputs.expected_arch }})
+    runs-on: ${{ inputs.expected_arch == 'x86_64' && 'ping-internal-x86-dind' || 'ping-internal-arm-dind' }}
+    environment: docker-builds-test
+    timeout-minutes: 45
+    env:
+      EXPECTED_ARCH: ${{ inputs.expected_arch }}
+      TEST_MODE: ${{ inputs.test_mode }}
+      PRODUCT_OR_TOPOLOGY: ${{ inputs.product }}
+      CI_COMMIT_REF_NAME: ${{ github.ref_name }}
+      CI_COMMIT_REF_SLUG: emu-ci
+      CI_COMMIT_SHA: ${{ github.sha }}
+      CI_COMMIT_SHORT_SHA: ${{ github.sha }}
+      CI_PIPELINE_ID: ${{ github.run_id }}
+      CI_PROJECT_DIR: ${{ github.workspace }}
+      CI_JOB_ID: ${{ github.job }}
+      AWS_REGION: us-west-2
+      PING_IDENTITY_DEVOPS_USER: ${{ vars.PING_IDENTITY_DEVOPS_USER }}
+      PING_IDENTITY_DEVOPS_KEY: ${{ secrets.PING_IDENTITY_DEVOPS_KEY }}
+      PIPELINE_BUILD_REGISTRY: ${{ vars.PIPELINE_BUILD_REGISTRY }}
+      PIPELINE_BUILD_REGISTRY_VENDOR: ${{ vars.PIPELINE_BUILD_REGISTRY_VENDOR }}
+      PIPELINE_BUILD_REPO: ${{ vars.PIPELINE_BUILD_REPO }}
+      PIPELINE_DEPS_REGISTRY: ${{ vars.PIPELINE_DEPS_REGISTRY }}
+      ARTIFACTORY_REGISTRY: ${{ vars.ARTIFACTORY_REGISTRY }}
+      ARTIFACTORY_URL: ${{ vars.ARTIFACTORY_URL }}
+      ARTIFACTORY_SHORT_URL: ${{ vars.ARTIFACTORY_SHORT_URL }}
+      FEDRAMP_REGISTRY: ${{ vars.FEDRAMP_REGISTRY }}
+      DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+      DOCKER_HUB_REGISTRY: ${{ vars.DOCKER_HUB_REGISTRY }}
+      DOCKER_ACCESS_TOKEN: ${{ secrets.DOCKER_ACCESS_TOKEN }}
+      ARTIFACTORY_AUTH_TOKEN: ${{ secrets.ARTIFACTORY_AUTH_TOKEN }}
+      DOCKER_CONFIG_JSON: /tmp/docker-config.json
+      COSIGN_KEY_URI: ${{ secrets.COSIGN_KEY_URI }}
+      COSIGN_KEY_LABEL: ${{ vars.COSIGN_KEY_LABEL }}
+      COSIGN_KEY_FINGERPRINT_SHA256: ${{ vars.COSIGN_KEY_FINGERPRINT_SHA256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 1}
+
+      - name: Materialize DOCKER_CONFIG_JSON secret file
+        run: |
+          set -euo pipefail
+          printf '%s' "${DOCKER_CONFIG_JSON_VALUE}" > /tmp/docker-config.json
+          if ! jq -e . /tmp/docker-config.json >/dev/null 2>&1; then
+            printf '%s' "${DOCKER_CONFIG_JSON_VALUE}" | base64 -d > /tmp/docker-config.json
+          fi
+          jq -e . /tmp/docker-config.json >/dev/null || { echo "DOCKER_CONFIG_JSON is neither JSON nor base64"; exit 1; }
+          chmod 600 /tmp/docker-config.json
+        env:
+          DOCKER_CONFIG_JSON_VALUE: ${{ secrets.DOCKER_CONFIG_JSON }}
+
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+        with:
+          install-docker-tools: 'false'
+
+      - name: Assume CI role via OIDC (ECR pull token for test pods)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::574076504146:role/helm-charts-ci
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Configure test cluster access
+        env:
+          KUBECONFIG: ${{ runner.temp }}/kubeconfig
+          EKS_CLUSTER: ${{ inputs.expected_arch == 'x86_64' && 'helm-charts-runner' || 'helm-charts-runner-arm' }}
+          EKS_SERVER: ${{ inputs.expected_arch == 'x86_64' && 'https://6F90538AF4A1A3064D4BFAC6FC95D48D.gr7.us-west-2.eks.amazonaws.com' || 'https://8FEAE34D9303428734C0216C6C33B964.gr7.us-west-2.eks.amazonaws.com' }}
+          EKS_CA_X86: ${{ vars.EKS_X86_CA }}
+          EKS_CA_ARM: ${{ vars.EKS_ARM_CA }}
+        run: |
+          set -euo pipefail
+          case "${EXPECTED_ARCH}" in
+            x86_64) EKS_CA="${EKS_CA_X86}" ;;
+            aarch64) EKS_CA="${EKS_CA_ARM}" ;;
+            *) echo "Unknown arch ${EXPECTED_ARCH}"; exit 1 ;;
+          esac
+          test -n "${EKS_CA}" || { echo "Missing cluster CA variable for ${EXPECTED_ARCH}"; exit 1; }
+          cat > "${KUBECONFIG}" <<EOF
+          apiVersion: v1
+          kind: Config
+          clusters:
+          - name: ${EKS_CLUSTER}
+            cluster:
+              server: ${EKS_SERVER}
+              certificate-authority-data: ${EKS_CA}
+          users:
+          - name: ci
+            user:
+              exec:
+                apiVersion: client.authentication.k8s.io/v1beta1
+                command: aws
+                args: ["eks", "get-token", "--cluster-name", "${EKS_CLUSTER}", "--region", "${AWS_REGION}"]
+                interactiveMode: Never
+          contexts:
+          - name: ${EKS_CLUSTER}
+            context: {cluster: ${EKS_CLUSTER}, user: ci}
+          current-context: ${EKS_CLUSTER}
+          EOF
+          printf 'KUBECONFIG=%s\n' "${KUBECONFIG}" >> "${GITHUB_ENV}"
+          kubectl version --client=false
+
+      - name: Claim pool namespace
+        run: |
+          set -euo pipefail
+          # ppds-ci-pool-* rename landed 2026-11-11 (Cody Ortiz, DEVHELP-46903 thread):
+          # update here + in reusable-cluster-access.yml when it lands.
+          pool=$(( GITHUB_RUN_ATTEMPT % 5 ))
+          ns="ppds-ci-pool-${pool}"
+          kubectl get ns "${ns}" > /dev/null || { echo "Pool namespace ${ns} missing"; exit 1; }
+          printf 'HELM_CI_NAMESPACE=%s\n' "${ns}" >> "${GITHUB_ENV}"
+          printf 'Claimed %s\n' "${ns}"
+
+      - name: Verify test prerequisites
+        run: |
+          set -euo pipefail
+          test -n "${PING_IDENTITY_DEVOPS_USER}" || { echo 'Missing PING_IDENTITY_DEVOPS_USER'; exit 1; }
+          test -n "${PING_IDENTITY_DEVOPS_KEY}" || { echo 'Missing PING_IDENTITY_DEVOPS_KEY'; exit 1; }
+          test "$(kubectl auth can-i create namespaces)" = no || { echo 'ERROR: cluster-scoped rights should NOT exist'; exit 1; }
+          test "$(kubectl auth can-i create deployments -n "${HELM_CI_NAMESPACE}")" = yes || { echo "ERROR: no rights inside ${HELM_CI_NAMESPACE}"; exit 1; }
+
+      - name: Run smoke test
+        if: ${{ inputs.test_mode == 'smoke' }}
+        run: |
+          set -euo pipefail
+          # smoke: NS_OPT is derived from --namespace (pool ns); per-test
+          # isolation via --namespace-suffix handled inside the script.
+          ci_scripts/run_helm_smoke.sh \
+            --product "${PRODUCT_OR_TOPOLOGY}" \
+            --namespace "${HELM_CI_NAMESPACE}"
+
+      - name: Run integration test
+        if: ${{ inputs.test_mode == 'integration' }}
+        run: |
+          set -euo pipefail
+          # integration: pass the claimed pool namespace directly so
+          # run_helm_tests.sh takes the "namespace exists" path (line 400) and
+          # skips its own namespace create/delete.
+          ci_scripts/run_helm_integration.sh \
+            --integration-test "${PRODUCT_OR_TOPOLOGY}" \
+            --namespace "${HELM_CI_NAMESPACE}"
+
+      - name: Capture diagnostics
+        if: ${{ always() }}
+        run: |
+          kubectl get pods -o wide -n "${HELM_CI_NAMESPACE}" > pods.txt 2>/dev/null || true
+          kubectl get events --sort-by=.lastTimestamp -n "${HELM_CI_NAMESPACE}" > events.txt 2>/dev/null || true
+
+      - name: Clean up in-pool artifacts (replaces dbt-* namespace cleanup)
+        if: ${{ always() }}
+        run: |
+          set -euo pipefail
+          kubectl delete pvc,configmap,secret -n "${HELM_CI_NAMESPACE}" --all --ignore-not-found=true || true
+          kubectl get all,pvc,configmap,secret -n "${HELM_CI_NAMESPACE}" || true
+
+      - name: Upload diagnostics
+        if: ${{ always() && failure() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: helm-test-${{ inputs.test_mode }}-${{ inputs.product }}-${{ inputs.expected_arch }}-${{ github.run_id }}
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            pods.txt
+            events.txt

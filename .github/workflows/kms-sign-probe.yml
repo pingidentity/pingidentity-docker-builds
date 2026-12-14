@@ -1,0 +1,173 @@
+name: KMS sign probe (PDI-2372 / PDI-2410)
+
+# Live-fire probe of the GitHubEMU signing chain: OIDC → helm-charts-ci role →
+# cosign sign with the AWS KMS key → cosign verify (+ SPDX SBOM attestation).
+# Reference implementation for PDI-2372's "pilot workflow" deliverable; the
+# live validation it enables is tracked under PDI-2410 (its AC links back).
+#
+# Design notes (v1-image-signing KB: drafts/githubemu-signing-design.md):
+#   - cosign_sign.sh + cosign/signing-config.json are CI-agnostic and are the
+#     canonical call shape; this probe mirrors it (same key URI, annotations,
+#     signing-config) rather than sourcing it, for exactly one reason: the
+#     sign target here is a throwaway local registry, so the probe needs
+#     cosign's --allow-insecure-registry, which the production helper
+#     deliberately does not carry.
+#   - Rekor tlog stays skipped (D-005 --private-infrastructure pattern):
+#     signing-config has empty rekorTlogConfig, verify uses
+#     --insecure-ignore-tlog.
+#   - Sign target is a local registry:2 container, NOT ECR — the DEVHELP-48266
+#     role extension covers trust + ECR push + KMS sign, so until it lands the
+#     only thing this probe actually exercises against AWS is KMS. When the
+#     grant arrives, re-dispatching this probe turns green with no commit.
+#   - Every step is blocking: a green overall run must prove sign + verify passed.
+#
+# Opt-in via run_kms_sign_probe in docker-builds-ci.yml. The job selects the
+# environment and receives its secrets through the caller's secrets: inherit.
+
+on:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+  id-token: write
+
+env:
+  AWS_REGION: us-west-2
+  COSIGN_KEY_URI: ${{ secrets.COSIGN_KEY_URI }}
+  COSIGN_KEY_LABEL: ${{ vars.COSIGN_KEY_LABEL }}
+  COSIGN_KEY_FINGERPRINT_SHA256: ${{ vars.COSIGN_KEY_FINGERPRINT_SHA256 }}
+
+jobs:
+  probe:
+    name: kms-sign probe (x86_64 dind)
+    runs-on: ping-internal-x86-dind
+    environment: docker-builds-test
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 1}
+
+      - name: Set up tools (cosign + awscli + jq)
+        uses: ./.github/actions/setup-tools
+        with:
+          install-docker-tools: 'true'
+
+      - name: Docker daemon + local registry
+        run: |
+          set -euo pipefail
+          docker version
+          docker run -d --name probe-registry -p 127.0.0.1:5000:5000 registry:2
+          for i in $(seq 1 15); do
+            curl -sf http://127.0.0.1:5000/v2/ >/dev/null && break
+            sleep 2
+          done
+          curl -sf http://127.0.0.1:5000/v2/ && echo "local registry up"
+
+      - name: Push probe image to local registry
+        run: |
+          set -euo pipefail
+          # alpine pull already proven on the dind runners (dind-build-probe).
+          docker pull alpine:3.24.2
+          docker tag alpine:3.24.2 localhost:5000/pdi-2410-probe:oidc
+          docker push localhost:5000/pdi-2410-probe:oidc | tee /tmp/probe-push.log
+          # containerd may convert a multi-platform source image to a
+          # single-platform manifest on push. Capture the pushed digest, not
+          # the source image's original RepoDigests entry.
+          DIGEST=$(awk '$1 == "oidc:" && $2 == "digest:" { print $3 }' /tmp/probe-push.log)
+          case "${DIGEST}" in sha256:*) ;; *) echo "Invalid pushed digest: ${DIGEST}"; exit 1 ;; esac
+          PROBE_REF="localhost:5000/pdi-2410-probe@${DIGEST}"
+          docker manifest inspect --insecure "${PROBE_REF}" >/dev/null
+          echo "PROBE_REF=${PROBE_REF}" >> "${GITHUB_ENV}"
+          echo "probe image digest: ${DIGEST}"
+
+      - name: Assume CI role via OIDC
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::574076504146:role/helm-charts-ci
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: OIDC + KMS reachability diagnostics
+        run: |
+          set -euo pipefail
+          echo "=== sts caller identity (proves OIDC chain) ==="
+          aws sts get-caller-identity
+          echo "=== kms describe-key (preflight parity with cosign_sign.sh) ==="
+          key_id="${COSIGN_KEY_URI##*key/}"
+          aws kms describe-key --key-id "${key_id}" --region us-west-2
+          echo "KMS key reachable"
+
+      - name: cosign sign (KMS)
+        run: |
+          set -euo pipefail
+          cosign sign \
+            --yes \
+            --allow-insecure-registry \
+            --key "${COSIGN_KEY_URI}" \
+            --signing-config ci_scripts/cosign/signing-config.json \
+            -a "signer.key.label=${COSIGN_KEY_LABEL}" \
+            -a "signer.key.fingerprint.sha256=${COSIGN_KEY_FINGERPRINT_SHA256}" \
+            "${PROBE_REF}"
+          echo "signed ${PROBE_REF}"
+
+      - name: cosign attest (SPDX SBOM, same key)
+        # A minimal valid SPDX SBOM fixture exercises the same attestation path
+        # as a product SBOM without adding a Syft dependency to this probe.
+        run: |
+          set -euo pipefail
+          cat > /tmp/attest-predicate.json <<EOF
+          {
+            "spdxVersion": "SPDX-2.3",
+            "dataLicense": "CC0-1.0",
+            "SPDXID": "SPDXRef-DOCUMENT",
+            "name": "pdi-2410-probe-sbom",
+            "documentNamespace": "https://pingidentity.com/spdx/pdi-2410-probe-${GITHUB_RUN_ID}",
+            "creationInfo": {
+              "created": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+              "creators": ["Tool: pdi-2410-probe"]
+            },
+            "documentDescribes": ["SPDXRef-Package-pdi-2410-probe"],
+            "packages": [{
+              "name": "pdi-2410-probe",
+              "SPDXID": "SPDXRef-Package-pdi-2410-probe",
+              "downloadLocation": "NOASSERTION",
+              "filesAnalyzed": false,
+              "licenseConcluded": "NOASSERTION",
+              "licenseDeclared": "NOASSERTION",
+              "copyrightText": "NOASSERTION"
+            }]
+          }
+          EOF
+          jq -e . /tmp/attest-predicate.json >/dev/null
+          cosign attest --yes \
+            --allow-insecure-registry \
+            --key "${COSIGN_KEY_URI}" \
+            --predicate /tmp/attest-predicate.json \
+            --type spdxjson \
+            "${PROBE_REF}"
+          echo "attested ${PROBE_REF}"
+
+      - name: cosign verify (signature + attestation, tlog skipped)
+        # Fail closed: a neutral or green overall run must mean sign + verify passed.
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --allow-insecure-registry \
+            --key "${COSIGN_KEY_URI}" \
+            --insecure-ignore-tlog \
+            -a "signer.key.label=${COSIGN_KEY_LABEL}" \
+            "${PROBE_REF}"
+          cosign verify-attestation \
+            --allow-insecure-registry \
+            --key "${COSIGN_KEY_URI}" \
+            --type spdxjson \
+            --insecure-ignore-tlog \
+            "${PROBE_REF}"
+          echo "verified signature + attestation on ${PROBE_REF}"
+
+      - name: Summary
+        run: |
+          set -euo pipefail
+          echo "PDI-2372/PDI-2410 probe complete on $(date -u +%FT%TZ)."
+          echo "PASS: OIDC + KMS describe/sign + Cosign attestation signature verification completed."
+          echo "Chain validated to sts:AssumeRoleWithWebIdentity as of run 43075090240; see PDI-2372 design doc (v1-image-signing KB) for invariants D-001..D-010."

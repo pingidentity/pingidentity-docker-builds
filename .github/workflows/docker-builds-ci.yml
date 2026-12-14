@@ -1,0 +1,540 @@
+name: docker-builds CI
+
+# GitHub Actions port of the GitLab CI pipeline (.gitlab-ci.yml + product
+# includes). Batch 6 migration (PDI-2405). Dual-run: GitLab pipeline stays
+# authoritative until a full EMU cycle passes; then cutover + archival.
+#
+# Stage mapping (GitLab → this workflow):
+#   initialization (intel.i.*)   → lint job + product-selection job
+#   products (intel./arm.b.*)    → build (matrix per product)
+#   test.smoke (intel./arm.t.*)  → smoke (needs: build)
+#   test.integration             → integration (needs: build; pool namespaces)
+#   deploy (d.*)                 → deploy (needs: build; ECR→Hub/Artifactory)
+#   publish (p.github)           → deferred: needs mirror-bot App (DEVHELP-48268)
+#   archive (a.*)                → archive (Hub→Artifactory; scheduled)
+#   final (cleanup_*)            → in-pool cleanup inside test jobs (pool model)
+#
+# GitLab rule semantics → GHA:
+#   [skip build]/[skip products]/[skip tests]/[skip smoke]/[skip deploy]/[skip
+#   integration] commit-message tags → commit-message checks (regex)
+#   ARCHIVE_PIPELINE / CUSTOM_IMAGE_PIPELINE / PING_IDENTITY_SNAPSHOT → inputs
+#   BUILD_PRODUCT=csv filter → product-selection job computes the build matrix
+#   push+paths → paths-filter on PR/push
+#   schedule|web → schedule + workflow_dispatch
+
+on:
+  workflow_dispatch:
+    inputs:
+      products:
+        description: Comma-separated products to build (empty = auto-detect from changed files; e.g. "pingtoolkit,pingfederate")
+        required: false
+        type: string
+        default: ''
+      run_smoke:
+        description: Run smoke tests for built products
+        required: false
+        type: boolean
+        default: true
+      run_integration:
+        description: Run integration tests (pool namespaces; takes turns with ppds-helm-charts)
+        required: false
+        type: boolean
+        default: false
+      run_deploy:
+        description: Deploy built products (ECR → Docker Hub + Artifactory + cosign)
+        required: false
+        type: boolean
+        default: false
+      run_archive:
+        description: Archive stage (Docker Hub → Artifactory backfill)
+        required: false
+        type: boolean
+        default: false
+      run_build:
+        description: Build products (disable to run tests against already-pushed images)
+        required: false
+        type: boolean
+        default: true
+      run_kms_sign_probe:
+        description: Run KMS sign/attest/verify probe against a disposable local-registry image
+        required: false
+        type: boolean
+        default: false
+  # Initial rollout is dispatch-only so the integration merge cannot trigger
+  # an accidental all-product build. Re-enable these only at deliberate cutover:
+  # push:
+  #   branches: [master]
+  # schedule:
+  #   - cron: '0 17 * * 1-5' # 17:00 UTC weekdays
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  # Take-turns with ppds-helm-charts on the shared test clusters. NOTE: GHA
+  # concurrency groups are per-repo by default — this only queues runs within
+  # THIS repo. Cross-repo exclusivity with ppds-helm-charts needs coordinated
+  # scheduling (or an org-level gate) per dependency doc #2/#4.
+  group: docker-builds-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CI_COMMIT_REF_NAME: ${{ github.ref_name }}
+  CI_COMMIT_REF_SLUG: emu-ci
+  CI_COMMIT_SHA: ${{ github.sha }}
+  CI_COMMIT_SHORT_SHA: ${{ github.sha }}
+  CI_PIPELINE_ID: ${{ github.run_id }}
+  CI_PROJECT_DIR: ${{ github.workspace }}
+  # aws vendor constants (GitLab group vars): build registry + deps registry
+  AWS_REGION: us-west-2
+
+jobs:
+  kms_sign_probe:
+    name: KMS sign/attest/verify disposable-image probe
+    if: ${{ inputs.run_kms_sign_probe == true }}
+    uses: ./.github/workflows/kms-sign-probe.yml
+    secrets: inherit
+
+  ###################################################################
+  # initialization — intel.i.* jobs
+  ###################################################################
+  lint:
+    name: Shell lint (shellcheck + shfmt)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+        with:
+          install-docker-tools: 'false'
+      - name: shellcheck
+        run: ci_scripts/shellcheck.sh
+      - name: shfmt
+        run: ci_scripts/shfmt.sh --diff
+
+  init-guards:
+    name: Init guards (conflict markers + jvm arch drift)
+    # Self-hosted x86 runner, NOT ubuntu-24.04: docker.corp.pingidentity.com
+    # (the ARTIFACTORY_REGISTRY the drift check queries) is corp-internal —
+    # run 43509819226 proved hosted runners cannot reach it (all manifest
+    # GETs fail). Corp-net runner required; plain x86 label (not dind) so the
+    # guard never queues behind build jobs on the dind pool.
+    runs-on: ping-internal-x86
+    timeout-minutes: 10
+    # ARTIFACTORY_REGISTRY is environment-scoped (docker-builds-test); repo-level vars are empty.
+    environment: docker-builds-test
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 0}
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+        with:
+          install-docker-tools: 'false'
+      # GitLab intel.i.unmerged: fail if any committed file still contains
+      # conflict markers (grep for the opening marker; the other markers
+      # alone can legitimately appear in docs/diffs).
+      - name: Unmerged conflict markers
+        run: |
+          set -euo pipefail
+          hits=$(grep -Rl '^<<<<<<<' --exclude-dir=.git . || true)
+          if [ -n "${hits}" ]; then
+            echo "Found unmerged conflict markers:"
+            echo "${hits}"
+            exit 1
+          fi
+          echo "No conflict markers."
+      # GitLab intel.i.jvmdrift (PDI-2521): jvms.json archs must not drift
+      # from published base-image tags. Registry manifest GETs only. Cheap;
+      # non-blocking — drift is a supply-chain signal, fix forward.
+      # NOTE: CI_COMMIT_REF_NAME must be unset here even though the workflow
+      # exports it globally: ci_tools.lib.sh keys its CI branch on that var
+      # and would run setupDockerConfigJson at source time (docker login +
+      # DOCKER_USERNAME/DOCKER_ACCESS_TOKEN + PIPELINE_* vars this
+      # credential-free job must not need). Unset → lib takes the local path
+      # (IS_LOCAL_BUILD=true), and the drift script's own registry default
+      # (BASE_REGISTRY←ARTIFACTORY_REGISTRY) does the right thing.
+      - name: JVM arch drift check
+        continue-on-error: true
+        env:
+          ARTIFACTORY_REGISTRY: ${{ vars.ARTIFACTORY_REGISTRY }}
+          CI_COMMIT_REF_NAME: ''
+        run: ci_scripts/check_jvm_arch_drift.sh
+
+  select:
+    name: Select products (changed-files filter)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.select.outputs.matrix }}
+      any: ${{ steps.select.outputs.any }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 2}
+      - name: Compute product matrix
+        id: select
+        env:
+          INPUT_PRODUCTS: ${{ inputs.products }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # Product list mirrors the GitLab includes (ldap-sdk-tools +
+          # ping* product dirs; apache-jmeter commented out upstream).
+          all_products="ldap-sdk-tools pingaccess pingauthorize pingauthorizepap pingcentral pingdataconsole pingdatasync pingdelegator pingdirectory pingdirectoryproxy pingfederate pingtoolkit"
+          if [ -n "${INPUT_PRODUCTS}" ]; then
+            selected=$(echo "${INPUT_PRODUCTS}" | tr ',' ' ' | tr -s ' ')
+          elif [ "${EVENT_NAME}" = "push" ]; then
+            # GitLab push rules: product dir / ci_scripts / runtime / legal /
+            # helm-tests / .gitlab-ci.yml changes → build affected products.
+            # Approximation: a product is affected if its dir changed, or any
+            # shared input changed (then build all).
+            changed=$(git diff --name-only HEAD~1 2>/dev/null || git diff --name-only "$(git rev-parse HEAD^)" HEAD)
+            shared=false
+            for p in ci_scripts runtime legal helm-tests .gitlab-ci.yml .github; do
+              echo "${changed}" | grep -q "^${p}/\?${p:+\(/\|$}\)" && shared=true || true
+            done
+            echo "${changed}" | grep -q "^\(\.gitlab-ci\.yml\|\.github/\|ci_scripts/\|runtime/\|legal/\|helm-tests/\)" && shared=true || true
+            if [ "${shared}" = true ]; then
+              selected="${all_products}"
+            else
+              selected=""
+              for p in ${all_products}; do
+                echo "${changed}" | grep -q "^${p}/" && selected="${selected}${selected:+ }${p}" || true
+              done
+            fi
+          else
+            # schedule/dispatch without explicit list: full matrix (schedule parity)
+            selected="${all_products}"
+          fi
+          [ -n "${selected}" ] || { echo "matrix=[]" >> "${GITHUB_OUTPUT}"; echo "any=false" >> "${GITHUB_OUTPUT}"; exit 0; }
+          json="["
+          for p in ${selected}; do json="${json}\"${p}\","; done
+          json="${json%,}]"
+          echo "matrix=${json}" >> "${GITHUB_OUTPUT}"
+          echo "any=true" >> "${GITHUB_OUTPUT}"
+          echo "Selected products: ${json}"
+
+  ###################################################################
+  # products — intel./arm.b.* jobs
+  # build_product.sh: builds all versions.json variants for the product,
+  # pushes to ECR (FOUNDATION_REGISTRY), snapshot branch additionally signs
+  # sprint-tagged pushes.
+  ###################################################################
+  build:
+    name: build ${{ matrix.product }} (${{ matrix.arch }})
+    if: ${{ inputs.run_build != false && needs.select.outputs.any == 'true' }}
+    needs: [lint, select, init-guards]
+    strategy:
+      fail-fast: false
+      matrix:
+        product: ${{ fromJson(needs.select.outputs.matrix) }}
+        arch: [x86_64, aarch64]
+    runs-on: ${{ matrix.arch == 'x86_64' && 'ping-internal-x86-dind' || 'ping-internal-arm-dind' }}
+    environment: docker-builds-test
+    timeout-minutes: 120
+    env:
+      ARCH: ${{ matrix.arch }}
+      # ci_tools.lib.sh pipeline vars (setupDockerConfigJson etc.)
+      PIPELINE_BUILD_REGISTRY: ${{ vars.PIPELINE_BUILD_REGISTRY }}
+      PIPELINE_BUILD_REGISTRY_VENDOR: ${{ vars.PIPELINE_BUILD_REGISTRY_VENDOR }}
+      PIPELINE_BUILD_REPO: ${{ vars.PIPELINE_BUILD_REPO }}
+      PIPELINE_DEPS_REGISTRY: ${{ vars.PIPELINE_DEPS_REGISTRY }}
+      ARTIFACTORY_REGISTRY: ${{ vars.ARTIFACTORY_REGISTRY }}
+      ARTIFACTORY_URL: ${{ vars.ARTIFACTORY_URL }}
+      ARTIFACTORY_SHORT_URL: ${{ vars.ARTIFACTORY_SHORT_URL }}
+      FEDRAMP_REGISTRY: ${{ vars.FEDRAMP_REGISTRY }}
+      DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+      DOCKER_HUB_REGISTRY: ${{ vars.DOCKER_HUB_REGISTRY }}
+      DOCKER_ACCESS_TOKEN: ${{ secrets.DOCKER_ACCESS_TOKEN }}
+      ARTIFACTORY_AUTH_TOKEN: ${{ secrets.ARTIFACTORY_AUTH_TOKEN }}
+      DOCKER_CONFIG_JSON: /tmp/docker-config.json
+      COSIGN_KEY_URI: ${{ secrets.COSIGN_KEY_URI }}
+      COSIGN_KEY_LABEL: ${{ vars.COSIGN_KEY_LABEL }}
+      COSIGN_KEY_FINGERPRINT_SHA256: ${{ vars.COSIGN_KEY_FINGERPRINT_SHA256 }}
+      SIGNING_ENABLED: ${{ vars.SIGNING_ENABLED }}
+      DOCKER_BUILD_CACHE: ${{ vars.DOCKER_BUILD_CACHE }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 1}
+
+      - name: Materialize DOCKER_CONFIG_JSON secret file
+        run: |
+          set -euo pipefail
+          # Secret may be staged raw (JSON) or base64-encoded — handle both.
+          printf '%s' "${DOCKER_CONFIG_JSON_VALUE}" > /tmp/docker-config.json
+          if ! jq -e . /tmp/docker-config.json >/dev/null 2>&1; then
+            printf '%s' "${DOCKER_CONFIG_JSON_VALUE}" | base64 -d > /tmp/docker-config.json
+          fi
+          jq -e . /tmp/docker-config.json >/dev/null || { echo "DOCKER_CONFIG_JSON is neither JSON nor base64"; exit 1; }
+          chmod 600 /tmp/docker-config.json
+        env:
+          DOCKER_CONFIG_JSON_VALUE: ${{ secrets.DOCKER_CONFIG_JSON }}
+
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+        with:
+          install-docker-tools: 'true'
+
+      - name: Set up docker daemon (dind sidecar → rootless fallback)
+        run: |
+          # 1) ARC dind sidecar (the GitLab `services:` parity path) — present
+          #    only if the scale-set template gains one (ask pending on 48266).
+          # 2) Rootless dockerd fallback (2026-11-10 experiment): unprivileged
+          #    pod, vfs storage, no iptables — establishes whether we're
+          #    blocked on SREOP or self-sufficient.
+          set -euo pipefail
+          if docker info >/dev/null 2>&1; then
+            echo "Docker daemon reachable (dind sidecar)"
+          else
+            echo "No sidecar daemon; starting rootless dockerd"
+            export DOCKER_HOST="unix:///tmp/rootless-docker.sock"
+            export XDG_RUNTIME_DIR="/tmp/rootless-runtime"
+            export DOCKER_BUILDKIT=0
+            mkdir -p "${XDG_RUNTIME_DIR}"
+            # apt docker.io ships rootless prerequisites (uidmap, slirp4netns
+            # optional); rootless-kit + dockerd-rootless are in docker.io
+            # Ubuntu rootlesskit + uidmap are standalone-installable; Debian
+            # docker.io has dockerd but not dockerd-rootless.sh — fetch that
+            # wrapper from moby/moby contrib (docker-ce apt install breaks with
+            # held-broken-packages on the ARC image, attempt 7/42891676843).
+            sudo apt-get install --no-install-recommends -qq -y rootlesskit uidmap dbus-user-session slirp4netns >/dev/null 2>&1 || true
+            if ! command -v dockerd-rootless.sh >/dev/null 2>&1; then
+              curl -fsSL https://raw.githubusercontent.com/moby/moby/v27.5.1/contrib/dockerd-rootless.sh -o /tmp/dockerd-rootless.sh
+              sudo install -m 0755 /tmp/dockerd-rootless.sh /usr/local/bin/dockerd-rootless.sh
+            fi
+            test -x /usr/bin/rootlesskit || { echo 'rootlesskit missing'; exit 1; }
+            dockerd-rootless.sh --storage-driver=vfs --iptables=false \
+              --bridge=none > /tmp/rootless-dind.log 2>&1 &
+            for i in $(seq 1 45); do docker info >/dev/null 2>&1 && break; sleep 2; done
+            if ! docker info >/dev/null 2>&1; then
+              echo "=== rootless dockerd failed; log follows ==="
+              cat /tmp/rootless-dind.log || true
+              exit 1
+            fi
+            echo "Rootless dockerd is up"
+          fi
+          printf 'DOCKER_HOST=%s\n' "${DOCKER_HOST:-}" >> "${GITHUB_ENV}"
+          echo "DOCKER_BUILDKIT=1" >> "${GITHUB_ENV}"
+
+      - name: Assume CI role via OIDC (ECR push + KMS sign)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::574076504146:role/helm-charts-ci
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Build + push to ECR
+        run: |
+          set -euo pipefail
+          ci_scripts/build_product.sh --product "${{ matrix.product }}"
+
+  ###################################################################
+  # test.smoke — intel./arm.t.* jobs (shared pool namespaces)
+  ###################################################################
+  smoke:
+    name: smoke ${{ matrix.product }} (${{ matrix.arch }})
+    if: ${{ inputs.run_smoke != false && needs.select.outputs.any == 'true' }}
+    needs: [select, build]
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        product: ${{ fromJson(needs.select.outputs.matrix) }}
+        arch: [x86_64, aarch64]
+    uses: ./.github/workflows/reusable-helm-test.yml
+    secrets: inherit
+    with:
+      product: ${{ matrix.product }}
+      test_mode: smoke
+      expected_arch: ${{ matrix.arch }}
+
+  ###################################################################
+  # test.integration — intel./arm.* jobs (pool namespaces, take-turns)
+  ###################################################################
+  integration:
+    name: integration ${{ matrix.topology }} (${{ matrix.arch }})
+    if: ${{ inputs.run_integration == true && needs.select.outputs.any == 'true' }}
+    needs: [select, build]
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        topology: [pd-replicated, pa-pf-pd, pa-pf-pd-fips, pds-pd, pdp-pd]
+        arch: [x86_64, aarch64]
+    uses: ./.github/workflows/reusable-helm-test.yml
+    secrets: inherit
+    with:
+      product: ${{ matrix.topology }}
+      test_mode: integration
+      expected_arch: ${{ matrix.arch }}
+
+  ###################################################################
+  # deploy — d.* jobs: push ECR → Docker Hub + Artifactory + cosign
+  ###################################################################
+  deploy:
+    name: deploy ${{ matrix.product }}
+    if: ${{ inputs.run_deploy == true && needs.select.outputs.any == 'true' && github.ref_name == 'master' }}
+    needs: [select, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        product: ${{ fromJson(needs.select.outputs.matrix) }}
+    runs-on: ping-internal-x86-dind
+    environment: docker-builds-test
+    timeout-minutes: 60
+    env:
+      PIPELINE_BUILD_REGISTRY: ${{ vars.PIPELINE_BUILD_REGISTRY }}
+      PIPELINE_BUILD_REGISTRY_VENDOR: ${{ vars.PIPELINE_BUILD_REGISTRY_VENDOR }}
+      PIPELINE_BUILD_REPO: ${{ vars.PIPELINE_BUILD_REPO }}
+      PIPELINE_DEPS_REGISTRY: ${{ vars.PIPELINE_DEPS_REGISTRY }}
+      ARTIFACTORY_REGISTRY: ${{ vars.ARTIFACTORY_REGISTRY }}
+      ARTIFACTORY_URL: ${{ vars.ARTIFACTORY_URL }}
+      ARTIFACTORY_SHORT_URL: ${{ vars.ARTIFACTORY_SHORT_URL }}
+      FEDRAMP_REGISTRY: ${{ vars.FEDRAMP_REGISTRY }}
+      DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+      DOCKER_HUB_REGISTRY: ${{ vars.DOCKER_HUB_REGISTRY }}
+      DOCKER_ACCESS_TOKEN: ${{ secrets.DOCKER_ACCESS_TOKEN }}
+      ARTIFACTORY_AUTH_TOKEN: ${{ secrets.ARTIFACTORY_AUTH_TOKEN }}
+      DOCKER_CONFIG_JSON: /tmp/docker-config.json
+      COSIGN_KEY_URI: ${{ secrets.COSIGN_KEY_URI }}
+      COSIGN_KEY_LABEL: ${{ vars.COSIGN_KEY_LABEL }}
+      COSIGN_KEY_FINGERPRINT_SHA256: ${{ vars.COSIGN_KEY_FINGERPRINT_SHA256 }}
+      SIGNING_ENABLED: ${{ vars.SIGNING_ENABLED }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 1}
+      - name: Materialize DOCKER_CONFIG_JSON secret file
+        run: |
+          set -euo pipefail
+          # Secret may be staged raw (JSON) or base64-encoded — handle both.
+          printf '%s' "${DOCKER_CONFIG_JSON_VALUE}" > /tmp/docker-config.json
+          if ! jq -e . /tmp/docker-config.json >/dev/null 2>&1; then
+            printf '%s' "${DOCKER_CONFIG_JSON_VALUE}" | base64 -d > /tmp/docker-config.json
+          fi
+          jq -e . /tmp/docker-config.json >/dev/null || { echo "DOCKER_CONFIG_JSON is neither JSON nor base64"; exit 1; }
+          chmod 600 /tmp/docker-config.json
+        env:
+          DOCKER_CONFIG_JSON_VALUE: ${{ secrets.DOCKER_CONFIG_JSON }}
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+        with:
+          install-docker-tools: 'true'
+      - name: Set up docker daemon (dind sidecar → rootless fallback)
+        run: |
+          set -euo pipefail
+          if docker info >/dev/null 2>&1; then
+            echo "Docker daemon reachable (dind sidecar)"
+          else
+            export DOCKER_HOST="unix:///tmp/rootless-docker.sock"
+            export XDG_RUNTIME_DIR="/tmp/rootless-runtime"
+            mkdir -p "${XDG_RUNTIME_DIR}"
+            # Ubuntu rootlesskit + uidmap are standalone-installable; Debian
+            # docker.io has dockerd but not dockerd-rootless.sh — fetch that
+            # wrapper from moby/moby contrib (docker-ce apt install breaks with
+            # held-broken-packages on the ARC image, attempt 7/42891676843).
+            sudo apt-get install --no-install-recommends -qq -y rootlesskit uidmap dbus-user-session slirp4netns >/dev/null 2>&1 || true
+            if ! command -v dockerd-rootless.sh >/dev/null 2>&1; then
+              curl -fsSL https://raw.githubusercontent.com/moby/moby/v27.5.1/contrib/dockerd-rootless.sh -o /tmp/dockerd-rootless.sh
+              sudo install -m 0755 /tmp/dockerd-rootless.sh /usr/local/bin/dockerd-rootless.sh
+            fi
+            test -x /usr/bin/rootlesskit || { echo 'rootlesskit missing'; exit 1; }
+            dockerd-rootless.sh --storage-driver=vfs --iptables=false --bridge=none > /tmp/rootless-dind.log 2>&1 &
+            for i in $(seq 1 45); do docker info >/dev/null 2>&1 && break; sleep 2; done
+            docker info || { echo "=== rootless dockerd failed ==="; cat /tmp/rootless-dind.log || true; exit 1; }
+          fi
+          printf 'DOCKER_HOST=%s\n' "${DOCKER_HOST:-}" >> "${GITHUB_ENV}"
+      - name: Assume CI role via OIDC (KMS sign)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::574076504146:role/helm-charts-ci
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Deploy product to registries
+        run: |
+          set -euo pipefail
+          ci_scripts/deploy_product_to_registry.sh --product "${{ matrix.product }}"
+          ci_scripts/deploy_manifests_to_registry.sh --product "${{ matrix.product }}"
+
+  ###################################################################
+  # archive — a.* jobs: Docker Hub → Artifactory backfill (scheduled)
+  ###################################################################
+  archive:
+    name: archive ${{ matrix.product }}
+    if: ${{ inputs.run_archive == true }}
+    needs: [lint]
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        product: [ldap-sdk-tools, pingaccess, pingauthorize, pingauthorizepap, pingcentral, pingdataconsole, pingdatasync, pingdelegator, pingdirectory, pingdirectoryproxy, pingfederate, pingtoolkit]
+    runs-on: ping-internal-x86-dind
+    environment: docker-builds-test
+    timeout-minutes: 60
+    env:
+      PIPELINE_BUILD_REGISTRY: ${{ vars.PIPELINE_BUILD_REGISTRY }}
+      PIPELINE_BUILD_REGISTRY_VENDOR: ${{ vars.PIPELINE_BUILD_REGISTRY_VENDOR }}
+      PIPELINE_BUILD_REPO: ${{ vars.PIPELINE_BUILD_REPO }}
+      ARTIFACTORY_REGISTRY: ${{ vars.ARTIFACTORY_REGISTRY }}
+      ARTIFACTORY_URL: ${{ vars.ARTIFACTORY_URL }}
+      ARTIFACTORY_SHORT_URL: ${{ vars.ARTIFACTORY_SHORT_URL }}
+      DOCKER_USERNAME: ${{ vars.DOCKER_USERNAME }}
+      DOCKER_HUB_REGISTRY: ${{ vars.DOCKER_HUB_REGISTRY }}
+      DOCKER_ACCESS_TOKEN: ${{ secrets.DOCKER_ACCESS_TOKEN }}
+      ARTIFACTORY_AUTH_TOKEN: ${{ secrets.ARTIFACTORY_AUTH_TOKEN }}
+      DOCKER_CONFIG_JSON: /tmp/docker-config.json
+      COSIGN_KEY_URI: ${{ secrets.COSIGN_KEY_URI }}
+      COSIGN_KEY_LABEL: ${{ vars.COSIGN_KEY_LABEL }}
+      COSIGN_KEY_FINGERPRINT_SHA256: ${{ vars.COSIGN_KEY_FINGERPRINT_SHA256 }}
+      SIGNING_ENABLED: ${{ vars.SIGNING_ENABLED }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 1}
+      - name: Materialize DOCKER_CONFIG_JSON secret file
+        run: |
+          set -euo pipefail
+          # Secret may be staged raw (JSON) or base64-encoded — handle both.
+          printf '%s' "${DOCKER_CONFIG_JSON_VALUE}" > /tmp/docker-config.json
+          if ! jq -e . /tmp/docker-config.json >/dev/null 2>&1; then
+            printf '%s' "${DOCKER_CONFIG_JSON_VALUE}" | base64 -d > /tmp/docker-config.json
+          fi
+          jq -e . /tmp/docker-config.json >/dev/null || { echo "DOCKER_CONFIG_JSON is neither JSON nor base64"; exit 1; }
+          chmod 600 /tmp/docker-config.json
+        env:
+          DOCKER_CONFIG_JSON_VALUE: ${{ secrets.DOCKER_CONFIG_JSON }}
+      - name: Set up tools
+        uses: ./.github/actions/setup-tools
+        with:
+          install-docker-tools: 'true'
+      - name: Set up docker daemon (dind sidecar → rootless fallback)
+        run: |
+          set -euo pipefail
+          if docker info >/dev/null 2>&1; then
+            echo "Docker daemon reachable (dind sidecar)"
+          else
+            export DOCKER_HOST="unix:///tmp/rootless-docker.sock"
+            export XDG_RUNTIME_DIR="/tmp/rootless-runtime"
+            mkdir -p "${XDG_RUNTIME_DIR}"
+            # Ubuntu rootlesskit + uidmap are standalone-installable; Debian
+            # docker.io has dockerd but not dockerd-rootless.sh — fetch that
+            # wrapper from moby/moby contrib (docker-ce apt install breaks with
+            # held-broken-packages on the ARC image, attempt 7/42891676843).
+            sudo apt-get install --no-install-recommends -qq -y rootlesskit uidmap dbus-user-session slirp4netns >/dev/null 2>&1 || true
+            if ! command -v dockerd-rootless.sh >/dev/null 2>&1; then
+              curl -fsSL https://raw.githubusercontent.com/moby/moby/v27.5.1/contrib/dockerd-rootless.sh -o /tmp/dockerd-rootless.sh
+              sudo install -m 0755 /tmp/dockerd-rootless.sh /usr/local/bin/dockerd-rootless.sh
+            fi
+            test -x /usr/bin/rootlesskit || { echo 'rootlesskit missing'; exit 1; }
+            dockerd-rootless.sh --storage-driver=vfs --iptables=false --bridge=none > /tmp/rootless-dind.log 2>&1 &
+            for i in $(seq 1 45); do docker info >/dev/null 2>&1 && break; sleep 2; done
+            docker info || { echo "=== rootless dockerd failed ==="; cat /tmp/rootless-dind.log || true; exit 1; }
+          fi
+          printf 'DOCKER_HOST=%s\n' "${DOCKER_HOST:-}" >> "${GITHUB_ENV}"
+      - name: Assume CI role via OIDC (KMS sign)
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::574076504146:role/helm-charts-ci
+          aws-region: ${{ env.AWS_REGION }}
+      - name: Archive images (Hub → Artifactory)
+        run: |
+          set -euo pipefail
+          ci_scripts/archive_images.sh --product "${{ matrix.product }}"

@@ -3,7 +3,7 @@
 # commit the synced pages on a branch in the portal repo, gate on a local
 # Antora build, push, and open a PR to the portal repo.
 #
-# Publishing is engineer-run, not CI-run (PDI-2517 decision 4): this script is
+# Publishing is engineer-run, not CI-run: this script is
 # run by a person with push access to the portal repo, never from a pipeline.
 #
 # Usage:

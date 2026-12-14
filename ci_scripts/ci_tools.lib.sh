@@ -807,42 +807,8 @@ elif test -n "${CI_COMMIT_REF_NAME}"; then
             ;;
     esac
 
-    #
-    # setup the docker trust material.
-    #
-    requirePipelineVar DOCKER_TRUST_PRIVATE_KEY
-    requirePipelineVar DOCKER_TRUST_PRIVATE_KEY_SIGNER
-
-    #Use private key file with DockerHub
-    mkdir -p "${docker_config_hub_dir}/trust/private"
-    if test -n "${VAULT_SECRET_FILE}" && test -f "${VAULT_SECRET_FILE}"; then
-        (cd "${docker_config_hub_dir}/trust/private" && base64 --decode "${VAULT_SECRET_FILE}" | tar -xz)
-    else
-        echo_yellow "Warning: VAULT_SECRET_FILE not found or empty. Skipping docker trust key extraction for DockerHub."
-    fi
-    docker --config "${docker_config_hub_dir}" trust key load "${docker_config_hub_dir}/trust/private/${DOCKER_TRUST_PRIVATE_KEY}" --name "${DOCKER_TRUST_PRIVATE_KEY_SIGNER}"
-
-    #Use private key file with Artifactory
-    mkdir -p "${docker_config_default_dir}/trust/private"
-    if test -n "${VAULT_SECRET_FILE}" && test -f "${VAULT_SECRET_FILE}"; then
-        (cd "${docker_config_default_dir}/trust/private" && base64 --decode "${VAULT_SECRET_FILE}" | tar -xz)
-    else
-        echo_yellow "Warning: VAULT_SECRET_FILE not found or empty. Skipping docker trust key extraction for Artifactory."
-    fi
-    docker --config "${docker_config_default_dir}" trust key load "${docker_config_default_dir}/trust/private/${DOCKER_TRUST_PRIVATE_KEY}" --name "${DOCKER_TRUST_PRIVATE_KEY_SIGNER}"
-
-    rm -f "${VAULT_SECRET_FILE}"
-    unset VAULT_SECRET_FILE
-
-    #Provide Root CA Certificate for Artifactory Notary Server
-    requirePipelineFile ARTIFACTORY_ROOT_CA_FILE
-    echo "Using root CA certificate file'${ARTIFACTORY_ROOT_CA_FILE}'"
-    cp "${ARTIFACTORY_ROOT_CA_FILE}" "/usr/local/share/ca-certificates/root-ca.crt"
-    update-ca-certificates
-
-    requirePipelineVar ARTIFACTORY_NOTARY_SERVER_IP
-    echo "Using notary server IP value'${ARTIFACTORY_NOTARY_SERVER_IP}'"
-    echo "${ARTIFACTORY_NOTARY_SERVER_IP} notaryserver" | sudo tee -a /etc/hosts > /dev/null
+    # Docker Content Trust / Notary is retired. Signing is handled by
+    # cosign_sign_image() via COSIGN_KEY_URI — see cosign_sign.sh.
 
     GIT_REV_SHORT=$(git rev-parse --short=4 "$CI_COMMIT_SHA")
     GIT_REV_MED=$(git rev-parse --short "$CI_COMMIT_SHA")

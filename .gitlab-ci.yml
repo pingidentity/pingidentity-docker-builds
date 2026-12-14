@@ -28,9 +28,6 @@ stages:
 default:
   before_script:
     - ci_scripts/before_script.sh
-  id_tokens:
-    VAULT_ID_TOKEN:
-      aud: '$VAULT_HTTPS_ADDR'
   services:
     # 27-dind: 23.0.2-dind incompatible with AL2023 runner nodes (helm-charts
     # rel0.16.0 fix, 2026-10-05). --host forces plain TCP on 2375 because

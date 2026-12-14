@@ -26,7 +26,7 @@ ARG TARGETARCH
 
 # Always use alpine to download product bits (pinned here: the
 # LATEST_ALPINE_VERSION build-arg was retired with the carrier-image
-# mechanics in PDI-2523 — keep this pin in sync with build_foundation.sh
+# mechanics — keep this pin in sync with build_foundation.sh
 # and the alpine shim pins in the versions.json files).
 FROM ${DEPS}alpine:3.24.4 AS product-staging
 
@@ -61,13 +61,13 @@ USER 0:0
 # The Ping-provided alpine base ships tini at /sbin/tini (same path the ENTRYPOINT uses).
 # Re-declared: top-level ARGs are not inherited into stage RUN scope.
 ARG JAVA_LINK
-# Multi-arch (PDI-2551): buildx populates TARGETARCH per platform; used to
+# Multi-arch: buildx populates TARGETARCH per platform; used to
 # resolve the arch-suffixed Bellsoft JVM dir in UBI bases when JAVA_LINK is
 # unsuffixed. Re-declared: top-level ARGs are not inherited into stage scope.
 ARG TARGETARCH
 # Preserve the JAVA_HOME=/opt/java contract (pingbase env + PATH); the link
 # target lives inside the Ping-provided base image. JAVA_LINK may be
-# unsuffixed (multi-arch buildx: PDI-2551) or arch-suffixed for UBI bases
+# unsuffixed for multi-arch buildx or arch-suffixed for UBI bases
 # (bellsoft-javaNN-lite.x86_64/.aarch64; alpine is suffix-free). With
 # TARGETARCH set and the plain path missing, the arch suffix is appended.
 # A wrong link still fails the build.
@@ -109,7 +109,7 @@ RUN ["/opt/build.sh"]
 
 #################################################################################
 
-# The final image (Ping-provided base image — PDI-2523 final-stage unification; the v1
+# The final image (Ping-provided base image — final-stage unification; the v1
 # pingbase env-carrier stage is retired, so the env vars it used to supply
 # to the hook framework are re-declared below).
 FROM ${BASE_IMAGE}
@@ -394,7 +394,7 @@ ENV IMAGE_VERSION=${IMAGE_VERSION} \
     COLUMNS=120
 
 # WORKDIR parity with the v1 env-carrier (WORKDIR /opt): the Ping-provided base sets /
-# (PDI-2523 unification). ENTRYPOINT below is absolute either way, but
+# (base-image unification). ENTRYPOINT below is absolute either way, but
 # exec/interactive sessions kept the /opt default (PF precedent).
 WORKDIR ${BASE}
 
@@ -410,7 +410,7 @@ LABEL name="${PING_PRODUCT}" \
 
 EXPOSE ${LDAP_PORT} ${LDAPS_PORT} ${HTTPS_PORT} ${JMX_PORT}
 
-# Explicit entrypoint chain (PDI-2523 unification): the v1 pingbase
+# Explicit entrypoint chain (base-image unification): the v1 pingbase
 # env-carrier stage used to supply `ENTRYPOINT ["./bootstrap.sh"]`. Absolute
 # paths — the Ping-provided base's WORKDIR is /, not /opt. /sbin/tini (0.19.0) ships in
 # the Ping-provided base itself.

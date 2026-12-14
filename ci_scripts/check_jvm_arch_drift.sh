@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PDI-2521 AC: assert every jvm id in ci_scripts/jvms.json publishes base
+# Assert every jvm id in ci_scripts/jvms.json publishes base
 # images for all the archs the catalog claims. Drift check — run manually or
 # from CI; exits non-zero when the catalog claims an arch the registry does
 # not serve for that id.

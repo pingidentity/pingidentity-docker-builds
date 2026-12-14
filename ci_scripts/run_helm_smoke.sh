@@ -8,6 +8,11 @@
 #
 test -n "${VERBOSE}" && set -x
 
+# Namespace to delegate to run_helm_tests.sh. Empty in CI mode (tests.sh
+# creates a per-run dbt-* namespace as before); set via --namespace (or
+# kubens current-context locally). GitHub-emu pool model passes --namespace.
+NS_OPT=""
+
 ###############################################################################
 # Usage printing function
 ###############################################################################
@@ -30,6 +35,9 @@ Usage: ${0} {options}
     --image-tag-override {tag}
         Override the image-tags with this single tag.  Good for testing against a released
         version (i.e. sprint of 2105)
+    --namespace {namespace-name}
+        Run all smoke tests inside this existing namespace.
+        The namespace must already exist and will not be created or deleted.
 
     --help
         Display general usage information
@@ -85,6 +93,11 @@ while test -n "${1}"; do
             test -z "${2}" && usage "You must specify an image-tag-override ${1} option (i.e. 2105)"
             shift
             _image_tag_override="${1}"
+            ;;
+        --namespace)
+            test -z "${2}" && usage "You must provide a namespace with the ${1} option"
+            shift
+            NS_OPT="--namespace ${1}"
             ;;
         --help)
             usage

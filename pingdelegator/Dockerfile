@@ -24,7 +24,7 @@ ARG BASE_IMAGE
 
 # Always use alpine to download product bits (pinned here: the
 # LATEST_ALPINE_VERSION build-arg was retired with the carrier-image
-# mechanics in PDI-2523 — keep this pin in sync with build_foundation.sh
+# mechanics — keep this pin in sync with build_foundation.sh
 # and the alpine shim pins in the versions.json files).
 FROM ${DEPS}alpine:3.24.4 AS product-staging
 
@@ -76,7 +76,7 @@ RUN ["/opt/build.sh"]
 
 #################################################################################
 
-# The final image (Ping-provided base image — PDI-2523 final-stage unification; the v1
+# The final image (Ping-provided base image — final-stage unification; the v1
 # pingbase env-carrier stage is retired, so the env vars it used to supply
 # to the hook framework are re-declared below).
 FROM ${BASE_IMAGE}
@@ -288,7 +288,7 @@ ENV IMAGE_VERSION=${IMAGE_VERSION} \
 ENV STARTUP_BACKGROUND_OPTS="${STARTUP_FOREGROUND_OPTS}"
 
 # WORKDIR parity with the v1 env-carrier (WORKDIR /opt): the Ping-provided base sets /
-# (PDI-2523 unification). ENTRYPOINT below is absolute either way, but
+# (base-image unification). ENTRYPOINT below is absolute either way, but
 # exec/interactive sessions kept the /opt default (PF precedent).
 WORKDIR ${BASE}
 
@@ -302,7 +302,7 @@ LABEL name="${PING_PRODUCT}" \
       summary="PingDelegator provides an NGINX instance with PingDelegator that can be used in administering PingDirectory Users/Groups." \
       description="PingDelegator provides an NGINX instance with PingDelegator that can be used in administering PingDirectory Users/Groups."
 
-# Explicit entrypoint chain (PDI-2523 unification): the v1 pingbase
+# Explicit entrypoint chain (base-image unification): the v1 pingbase
 # env-carrier stage used to supply `ENTRYPOINT ["./bootstrap.sh"]`. Absolute
 # paths — the Ping-provided base's WORKDIR is /, not /opt. /sbin/tini (0.19.0) ships in
 # the Ping-provided base itself.

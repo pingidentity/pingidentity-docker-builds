@@ -25,7 +25,7 @@ ARG TARGETARCH
 
 # Always use alpine to download product bits (pinned here: the
 # LATEST_ALPINE_VERSION build-arg was retired with the carrier-image
-# mechanics in PDI-2523 — keep this pin in sync with build_foundation.sh
+# mechanics — keep this pin in sync with build_foundation.sh
 # and the alpine shim pins in the versions.json files).
 FROM ${DEPS}alpine:3.24.4 AS product-staging
 
@@ -63,7 +63,7 @@ FROM ${BASE_IMAGE} AS final-staging
 USER 0:0
 # Re-declared: top-level ARGs are not inherited into stage RUN scope.
 ARG JAVA_LINK
-# Multi-arch (PDI-2551): buildx populates TARGETARCH per platform; used to
+# Multi-arch: buildx populates TARGETARCH per platform; used to
 # resolve the arch-suffixed Bellsoft JVM dir in UBI bases when JAVA_LINK is
 # unsuffixed. Re-declared: top-level ARGs are not inherited into stage scope.
 ARG TARGETARCH
@@ -73,7 +73,7 @@ ARG TARGETARCH
 ARG VERSION
 # Preserve the JAVA_HOME=/opt/java contract (pingbase env + PATH); the link
 # target lives inside the Ping-provided base image. JAVA_LINK may be
-# unsuffixed (multi-arch buildx: PDI-2551) or arch-suffixed for UBI bases
+# unsuffixed for multi-arch buildx or arch-suffixed for UBI bases
 # (bellsoft-javaNN-lite.x86_64/.aarch64; alpine is suffix-free). With
 # TARGETARCH set and the plain path missing, the arch suffix is appended.
 # A wrong link still fails the build.
@@ -113,7 +113,7 @@ RUN ["/opt/build.sh"]
 
 #################################################################################
 
-# The final image (Ping-provided base image — PDI-2523 final-stage unification; the v1
+# The final image (Ping-provided base image — final-stage unification; the v1
 # pingbase env-carrier stage is retired, so the env vars it used to supply
 # to the hook framework are re-declared below).
 FROM ${BASE_IMAGE}
