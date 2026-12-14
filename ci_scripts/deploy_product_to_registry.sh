@@ -105,7 +105,14 @@ for version in ${versions_to_deploy}; do
             for arch in $(_getAllArchsForJVM "${jvm}"); do
                 banner "Processing ${product_to_deploy} ${shim} ${jvm} ${version} ${arch}"
                 full_tag="${version}-${shim_long_tag}-${jvm}-${CI_TAG}-${arch}"
-                docker --config "${docker_config_default_dir}" pull "${FOUNDATION_REGISTRY}/${product_to_deploy}:${full_tag}"
+                case "${arch}" in
+                    x86_64) platform="linux/amd64" ;;
+                    aarch64) platform="linux/arm64" ;;
+                    *) echo_red "Unsupported architecture: ${arch}" && exit 1 ;;
+                esac
+                # BuildKit source tags are OCI indexes (image + provenance); select
+                # the target arch explicitly when deploying from an x86 runner.
+                docker --config "${docker_config_default_dir}" pull --platform "${platform}" "${FOUNDATION_REGISTRY}/${product_to_deploy}:${full_tag}"
                 for target_registry in ${registry_list}; do
                     target_registry=$(toLower "${target_registry}")
                     case "${target_registry}" in
