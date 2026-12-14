@@ -256,6 +256,8 @@ jobs:
       COSIGN_KEY_FINGERPRINT_SHA256: ${{ vars.COSIGN_KEY_FINGERPRINT_SHA256 }}
       SIGNING_ENABLED: ${{ vars.SIGNING_ENABLED }}
       DOCKER_BUILD_CACHE: ${{ vars.DOCKER_BUILD_CACHE }}
+      # PDI-2571 controlled rollout: genuine product SBOMs for pingtoolkit only.
+      PRODUCT_SBOM_ENABLED: ${{ matrix.product == 'pingtoolkit' && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v7
         with: {fetch-depth: 1}
@@ -329,6 +331,14 @@ jobs:
         run: |
           set -euo pipefail
           ci_scripts/build_product.sh --product "${{ matrix.product }}"
+      - name: Upload per-architecture product SBOMs
+        if: ${{ env.PRODUCT_SBOM_ENABLED == 'true' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: product-sbom-${{ matrix.product }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/product-sbom/*.json
+          if-no-files-found: error
+          retention-days: 1
 
   ###################################################################
   # test.smoke — intel./arm.t.* jobs (shared pool namespaces)
@@ -385,6 +395,7 @@ jobs:
     environment: docker-builds-test
     timeout-minutes: 60
     env:
+      PRODUCT_SBOM_ENABLED: ${{ matrix.product == 'pingtoolkit' && 'true' || 'false' }}
       PIPELINE_BUILD_REGISTRY: ${{ vars.PIPELINE_BUILD_REGISTRY }}
       PIPELINE_BUILD_REGISTRY_VENDOR: ${{ vars.PIPELINE_BUILD_REGISTRY_VENDOR }}
       PIPELINE_BUILD_REPO: ${{ vars.PIPELINE_BUILD_REPO }}
@@ -450,6 +461,13 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::574076504146:role/helm-charts-ci
           aws-region: ${{ env.AWS_REGION }}
+      - name: Download per-architecture product SBOMs
+        if: ${{ env.PRODUCT_SBOM_ENABLED == 'true' }}
+        uses: actions/download-artifact@v7
+        with:
+          pattern: product-sbom-${{ matrix.product }}-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/product-sbom
       - name: Deploy product to registries
         run: |
           set -euo pipefail

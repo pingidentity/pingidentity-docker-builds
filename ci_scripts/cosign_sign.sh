@@ -3,6 +3,7 @@
 # Sign a container image reference with cosign + AWS KMS.
 # Usage (CLI):   cosign_sign.sh [--dry-run] <image-ref> [<docker-config-dir>]
 # Usage (lib):   . cosign_sign.sh; cosign_sign_image <image-ref> [<docker-config-dir>]
+#                cosign_attest_sbom <image@digest> <predicate.json> [<docker-config-dir>]
 #
 # Env: COSIGN_KEY_URI, COSIGN_KEY_LABEL, COSIGN_KEY_FINGERPRINT_SHA256 (required),
 #      SIGNING_ENABLED (optional, default "true"; "false" short-circuits).
@@ -74,6 +75,52 @@ cosign_sign_image() {
     fi
 
     echo "INFO: signing ${ref} with ${COSIGN_KEY_LABEL}"
+    if test -n "${docker_config_dir}"; then
+        DOCKER_CONFIG="${docker_config_dir}" AWS_REGION=us-west-2 "${cmd[@]}"
+    else
+        AWS_REGION=us-west-2 "${cmd[@]}"
+    fi
+}
+
+cosign_attest_sbom() {
+    local ref="${1:?cosign_attest_sbom: immutable image reference required}"
+    local predicate="${2:?cosign_attest_sbom: SPDX predicate required}"
+    local docker_config_dir="${3:-}"
+
+    if test "${SIGNING_ENABLED:-true}" != "true"; then
+        echo "INFO: SIGNING_ENABLED=${SIGNING_ENABLED:-}; skipping SBOM attestation of ${ref}"
+        return 0
+    fi
+
+    : "${COSIGN_KEY_URI:?COSIGN_KEY_URI must be set}"
+    : "${COSIGN_KEY_LABEL:?COSIGN_KEY_LABEL must be set}"
+    : "${COSIGN_KEY_FINGERPRINT_SHA256:?COSIGN_KEY_FINGERPRINT_SHA256 must be set}"
+    test -f "${predicate}" ||
+        {
+            echo "ERROR: missing SPDX predicate ${predicate}" >&2
+            return 1
+        }
+    jq -e '.spdxVersion == "SPDX-2.3" and (.packages | length > 0)' "${predicate}" > /dev/null || return 1
+    test -f "${COSIGN_SIGNING_CONFIG}" ||
+        {
+            echo "ERROR: missing signing config ${COSIGN_SIGNING_CONFIG}" >&2
+            return 1
+        }
+    _cosign_preflight
+
+    # Cosign v3 does not expose custom annotations for attest; the adjacent
+    # cosign_sign_image call retains signer key label/fingerprint annotations.
+    local cmd=(
+        cosign attest
+        --yes
+        --key "${COSIGN_KEY_URI}"
+        --signing-config "${COSIGN_SIGNING_CONFIG}"
+        --predicate "${predicate}"
+        --type spdxjson
+        "${ref}"
+    )
+
+    echo "INFO: attaching product SPDX attestation to ${ref} with ${COSIGN_KEY_LABEL}"
     if test -n "${docker_config_dir}"; then
         DOCKER_CONFIG="${docker_config_dir}" AWS_REGION=us-west-2 "${cmd[@]}"
     else

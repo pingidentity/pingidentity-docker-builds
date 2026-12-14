@@ -24,6 +24,106 @@ END_USAGE
     exit 99
 }
 
+product_sbom_artifact() {
+    printf '%s/%s-%s-%s-%s.json\n' "${PRODUCT_SBOM_DIR:-${RUNNER_TEMP:-/tmp}/product-sbom}" \
+        "${product_to_deploy}" "${version}" "${shim_long_tag}-${jvm}" "${1}"
+}
+
+verify_product_sbom_image() {
+    local arch="${1}" ref="${2}" artifact actual_manifest actual_config actual_layers
+    artifact=$(product_sbom_artifact "${3}")
+    actual_manifest=$(docker --config "${docker_config_dir}" manifest inspect --verbose "${ref}") || return 1
+    actual_config=$(printf '%s\n' "${actual_manifest}" | jq -r '
+        (if type == "array" then .[0] else . end) as $m |
+        ($m.SchemaV2Manifest // $m.OCIManifest // $m).config.digest // empty')
+    actual_layers=$(printf '%s\n' "${actual_manifest}" | jq -c '
+        (if type == "array" then .[0] else . end) as $m |
+        [($m.SchemaV2Manifest // $m.OCIManifest // $m).layers[].digest]')
+    jq -e --arg arch "${arch}" --arg config "${actual_config}" --argjson layers "${actual_layers}" '
+        .architecture == $arch and .configDigest == $config and .layerDigests == $layers' \
+        "${artifact}" > /dev/null || {
+        echo_red "SBOM/image identity mismatch for ${ref} (${arch}); refusing aggregate attestation"
+        return 1
+    }
+}
+
+verify_pushed_aggregate_for_sbom() {
+    local ref="${1}" aggregate_manifest repo_arch docker_arch child_digest
+    aggregate_manifest=$(docker --config "${docker_config_dir}" manifest inspect "${ref}") || return 1
+    printf '%s\n' "${aggregate_manifest}" | jq -e 'has("manifests")' > /dev/null || {
+        echo_red "Published aggregate is not a manifest list/index: ${ref}"
+        return 1
+    }
+    child_final_digests=""
+    for repo_arch in x86_64 aarch64; do
+        docker_arch=amd64
+        test "${repo_arch}" = "aarch64" && docker_arch=arm64
+        child_digest=$(printf '%s\n' "${aggregate_manifest}" | jq -r --arg arch "${docker_arch}" '
+            [.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] |
+            if length == 1 then .[0].digest else empty end')
+        test -n "${child_digest}" || {
+            echo_red "Published aggregate must contain exactly one linux/${docker_arch} child: ${ref}"
+            return 1
+        }
+        child_ref="${target_registry_url}/${product_to_deploy}@${child_digest}"
+        # Re-read the child through the published registry after aggregation;
+        # registry media-type normalization may have changed its digest.
+        verify_product_sbom_image "${docker_arch}" "${child_ref}" "${repo_arch}" || return 1
+        child_final_digests="${child_final_digests:+${child_final_digests} }${docker_arch}=${child_digest}"
+    done
+}
+
+authenticate_to_dockerhub() {
+    local http_response_code
+    http_response_code=$(curl --silent --request "POST" --write-out '%{http_code}' --output "/tmp/dockerhub.api.out" --header "Content-Type: application/json" --data '{"username": "'"${DOCKER_USERNAME}"'", "password": "'"${DOCKER_ACCESS_TOKEN}"'"}' "https://hub.docker.com/v2/users/login/")
+    test "${http_response_code}" -eq 200 || return 1
+    dockerhub_auth_token=$(jq -r .token "/tmp/dockerhub.api.out")
+    echo "Successfully Retrieved Login Auth Token from DockerHub"
+}
+
+delete_dockerhub_tag() {
+    local tag="${1}" http_response_code
+    test -n "${dockerhub_auth_token}" || authenticate_to_dockerhub || return 1
+    http_response_code=$(curl --silent --request "DELETE" --write-out '%{http_code}' --output "/dev/null" --header "Authorization: Bearer ${dockerhub_auth_token}" "https://hub.docker.com/v2/repositories/pingidentity/${product_to_deploy}/tags/${tag}")
+    case "${http_response_code}" in
+        204 | 404) echo "Successfully deleted image tag: ${tag}" ;;
+        *)
+            echo_red "${http_response_code}: Unable to delete image tag: ${tag}"
+            return 1
+            ;;
+    esac
+}
+
+delete_artifactory_tag() {
+    local tag="${1}" http_response_code
+    http_response_code=$(curl --silent --show-error --request "DELETE" --write-out '%{http_code}' --output "/dev/null" --header "Authorization: Bearer ${ARTIFACTORY_AUTH_TOKEN}" "${ARTIFACTORY_SHORT_URL}/api/docker/docker-builds/v2/${product_to_deploy}/manifests/${tag}")
+    case "${http_response_code}" in
+        200 | 202 | 204 | 404) echo "Successfully deleted Artifactory tag: ${tag}" ;;
+        *)
+            echo_red "${http_response_code}: Unable to delete Artifactory tag: ${tag}"
+            return 1
+            ;;
+    esac
+}
+
+# Invoked indirectly by the EXIT trap.
+# shellcheck disable=SC2329
+cleanup_failed_deploy() {
+    local result=${?} entry registry tag
+    trap - EXIT
+    if test "${result}" -ne 0 && test "${PRODUCT_SBOM_ENABLED:-false}" = "true" && test -n "${temporary_arch_tags}"; then
+        for entry in ${temporary_arch_tags}; do
+            registry=${entry%%|*}
+            tag=${entry#*|}
+            case "${registry}" in
+                dockerhub) delete_dockerhub_tag "${tag}" || echo_red "Failure cleanup could not delete ${registry} ${tag}" ;;
+                artifactory) delete_artifactory_tag "${tag}" || echo_red "Failure cleanup could not delete ${registry} ${tag}" ;;
+            esac
+        done
+    fi
+    exit "${result}"
+}
+
 # Creates and Publishes Multi-Arch Image Manifests
 # Signs the Resulting Manifest with Cosign
 create_manifest_and_push_and_sign() {
@@ -38,6 +138,34 @@ create_manifest_and_push_and_sign() {
     if test -n "${LAST_PUSHED_DIGEST}" && test "${_signed_digests["${dedup_key}"]+_}" = "_"; then
         echo "INFO: digest ${LAST_PUSHED_DIGEST} already signed for ${target_registry_url}; skipping sign of ${target_manifest_name}"
         return 0
+    fi
+
+    if test "${PRODUCT_SBOM_ENABLED:-false}" = "true"; then
+        test -n "${LAST_PUSHED_DIGEST}" || {
+            echo_red "Cannot attach product SBOM without the pushed aggregate digest for ${ref}"
+            exit 1
+        }
+        immutable_ref="${target_registry_url}/${product_to_deploy}@${LAST_PUSHED_DIGEST}"
+        verify_pushed_aggregate_for_sbom "${immutable_ref}" || exit 1
+        local predicate_id predicate_path spec compose_cmd
+        predicate_id=$(printf '%s' "${target_registry_url}-${target_manifest_name}" | sed 's/[^A-Za-z0-9._-]/_/g')
+        predicate_path="${RUNNER_TEMP:-/tmp}/product-sbom/aggregate-${predicate_id}.spdx.json"
+        compose_cmd=("${CI_SCRIPTS_DIR}/product_sbom.sh" compose
+            --input-dir "${PRODUCT_SBOM_DIR:-${RUNNER_TEMP:-/tmp}/product-sbom}"
+            --output "${predicate_path}"
+            --product "${product_to_deploy}"
+            --version "${version}"
+            --variant "${shim_long_tag}-${jvm}"
+            --source-revision "${CI_COMMIT_SHA}"
+            --aggregate-reference "${target_registry_url}/${product_to_deploy}@${LAST_PUSHED_DIGEST}")
+        for spec in ${child_final_digests}; do
+            compose_cmd+=(--final-digest "${spec}")
+        done
+        "${compose_cmd[@]}" || exit 1
+        cosign_attest_sbom "${immutable_ref}" "${predicate_path}" "${docker_config_dir}" || {
+            echo_red "cosign SBOM attestation failed for ${immutable_ref}"
+            exit 1
+        }
     fi
 
     # Record digest only on sign success — a transient failure should not suppress retries
@@ -165,6 +293,14 @@ docker_config_hub_dir="$HOME/.docker-hub"
 # when multiple tags resolve to the same OCI index digest.
 declare -A _signed_digests=()
 LAST_PUSHED_DIGEST=""
+temporary_arch_tags=""
+trap cleanup_failed_deploy EXIT
+if test "${PRODUCT_SBOM_ENABLED:-false}" = "true"; then
+    test -n "${CI_COMMIT_SHA}" || {
+        echo_red "CI_COMMIT_SHA is required for product SBOM attestations"
+        exit 1
+    }
+fi
 
 versions_to_deploy=$(_getAllVersionsToDeployForProduct "${product_to_deploy}")
 latest_version=$(_getLatestVersionForProduct "${product_to_deploy}")
@@ -183,12 +319,10 @@ for version in ${versions_to_deploy}; do
                 target_registry=$(toLower "${target_registry}")
                 case "${target_registry}" in
                     "artifactory")
-                        # TODO Artifactory is using v1 manifests. Update this to use manifests in Artifactory
-                        echo_yellow "Registry ${target_registry} is not implemented in deploy_manifests.sh"
-                        # target_registry_url="${ARTIFACTORY_REGISTRY}"
-                        # docker_config_dir="${docker_config_default_dir}"
-                        # notary_server="https://notaryserver:4443"
-                        continue
+                        target_registry_url="${ARTIFACTORY_REGISTRY}"
+                        # docker_config_default_dir is set by ci_tools.lib.sh.
+                        # shellcheck disable=SC2154
+                        docker_config_dir="${docker_config_default_dir}"
                         ;;
                     "dockerhub")
                         target_registry_url="${DOCKER_HUB_REGISTRY}"
@@ -206,9 +340,15 @@ for version in ${versions_to_deploy}; do
                 # Create a list of images that can be combined into a
                 # multi-arch manifest for the provided product, shim, jvm, and version
                 images_list=""
+                child_final_digests=""
                 banner "Verifying Images From ${target_registry} for: ${product_to_deploy} ${shim} ${jvm} ${version}"
                 for arch in $(_getAllArchsForJVM "${jvm}"); do
-                    current_image="${target_registry_url}/${product_to_deploy}:${version}-${shim_long_tag}-${jvm}-${arch}-edge"
+                    arch_tag="${version}-${shim_long_tag}-${jvm}-${arch}-edge"
+                    current_image="${target_registry_url}/${product_to_deploy}:${arch_tag}"
+                    platform_digest=""
+                    if test "${PRODUCT_SBOM_ENABLED:-false}" = "true"; then
+                        temporary_arch_tags="${temporary_arch_tags:+${temporary_arch_tags} }${target_registry}|${arch_tag}"
+                    fi
                     #Verify the image exists on the target_registry
                     image_manifest=$(docker --config "${docker_config_dir}" manifest inspect "${current_image}") || exit $?
                     printf '%s\n' "${image_manifest}"
@@ -225,6 +365,20 @@ for version in ${versions_to_deploy}; do
                         test -z "${platform_digest}" && echo_red "Expected one ${docker_arch} image manifest in ${current_image}" && exit 1
                         # Use repository@digest; tag@digest still resolves the tagged index.
                         current_image="${target_registry_url}/${product_to_deploy}@${platform_digest}"
+                    elif test "${PRODUCT_SBOM_ENABLED:-false}" = "true"; then
+                        platform_digest=$(docker --config "${docker_config_dir}" manifest inspect --verbose "${current_image}" | jq -r '.Descriptor.digest // empty')
+                        test -n "${platform_digest}" || {
+                            echo_red "No immutable image digest found for ${current_image}"
+                            exit 1
+                        }
+                        docker_arch="${arch}"
+                        test "${arch}" = "x86_64" && docker_arch=amd64
+                        test "${arch}" = "aarch64" && docker_arch=arm64
+                        current_image="${target_registry_url}/${product_to_deploy}@${platform_digest}"
+                    fi
+                    if test "${PRODUCT_SBOM_ENABLED:-false}" = "true"; then
+                        verify_product_sbom_image "${docker_arch}" "${current_image}" "${arch}" || exit 1
+                        child_final_digests="${child_final_digests:+${child_final_digests} }${docker_arch}=${platform_digest}"
                     fi
                     images_list="${images_list:+${images_list} }${current_image}"
                     echo "Image verified: ${current_image}"
@@ -266,25 +420,18 @@ for version in ${versions_to_deploy}; do
                 # These images are no longer needed, as they should be accessible in multi-arch manifest images formed above
                 banner "Deleting Non-Multi-Arch Images in ${target_registry} for: ${product_to_deploy} ${shim} ${jvm} ${version}"
                 case "${target_registry}" in
-                    "dockerhub")
-                        # Get Dockerhub Auth Token
-                        http_response_code=$(curl --silent --request "POST" --write-out '%{http_code}' --output "/tmp/dockerhub.api.out" --header "Content-Type: application/json" --data '{"username": "'"${DOCKER_USERNAME}"'", "password": "'"${DOCKER_ACCESS_TOKEN}"'"}' "https://hub.docker.com/v2/users/login/")
-                        if test "${http_response_code}" -eq 200; then
-                            dockerhub_auth_token=$(jq -r .token "/tmp/dockerhub.api.out")
-                            echo "Successfully Retrieved Login Auth Token from DockerHub"
-                        else
-                            echo_red "${http_response_code}: Unable to login to dockerhub for tag deletion" && exit 1
-                        fi
-
-                        # Loop through Architectures and delete images used to build manifests.
+                    "dockerhub" | "artifactory")
                         for arch in $(_getAllArchsForJVM "${jvm}"); do
-                            http_response_code=$(curl --silent --request "DELETE" --write-out '%{http_code}' --output "/dev/null" --header "Authorization: Bearer ${dockerhub_auth_token}" "https://hub.docker.com/v2/repositories/pingidentity/${product_to_deploy}/tags/${version}-${shim_long_tag}-${jvm}-${arch}-edge")
-                            if test "${http_response_code}" -eq 204; then
-                                echo "Successfully deleted image tag: ${version}-${shim_long_tag}-${jvm}-${arch}-edge"
+                            arch_tag="${version}-${shim_long_tag}-${jvm}-${arch}-edge"
+                            if test "${target_registry}" = "dockerhub"; then
+                                delete_dockerhub_tag "${arch_tag}" || exit 1
                             else
-                                echo_red "${http_response_code}: Unable to delete image tag: ${version}-${shim_long_tag}-${jvm}-${arch}-edge" && exit 1
+                                delete_artifactory_tag "${arch_tag}" || exit 1
                             fi
                         done # iterating over architectures
+                        # Failure cleanup covers only the currently incomplete
+                        # registry; this target's temporary tags are now gone.
+                        temporary_arch_tags=""
                         ;;
                     *)
                         echo_yellow "Tag Deletion for Registry ${target_registry} is not implemented in deploy_manifests_to_registry.sh"

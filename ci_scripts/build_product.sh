@@ -252,6 +252,23 @@ for _version in ${versionsToBuild}; do
             # metacharacters in branch-derived strings (CI_TAG embeds the branch
             # name) are inert. dry-run prints the command instead of running it.
             _buildArgs=(-t "${_image}")
+            _sbom_artifact=""
+            _sbom_archive=""
+            if test "${PRODUCT_SBOM_ENABLED:-false}" = "true"; then
+                # Reuse BuildKit's native scanner (no Syft CLI/runtime install).
+                # Keep the established image export and add an OCI export only
+                # long enough to extract the genuine per-arch SPDX predicate.
+                _sbom_output_dir="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/product-sbom"
+                _sbom_artifact="${_sbom_output_dir}/${productToBuild}-${_buildVersion}-${_shimLongTag}-${_jvm}-${ARCH}.json"
+                _sbom_archive="${_sbom_output_dir}/oci/${productToBuild}-${_buildVersion}-${_shimLongTag}-${_jvm}-${ARCH}.tar"
+                mkdir -p "$(dirname "${_sbom_archive}")" || exit 1
+                _sbom_generator="${PRODUCT_SBOM_GENERATOR:-docker.io/docker/buildkit-syft-scanner:stable-1@sha256:a190379321cf51fba8c284a1834555b55e7bf58d577d574db23370461defc430}"
+                _buildArgs+=(
+                    --sbom "generator=${_sbom_generator}"
+                    --output type=docker
+                    --output "type=oci,dest=${_sbom_archive}"
+                )
+            fi
             # progress/noCache are one-or-more single-word docker options; split
             # them into the array (DOCKER_BUILD_CACHE may hold multiple tokens).
             # shellcheck disable=SC2206
@@ -278,10 +295,17 @@ for _version in ${versionsToBuild}; do
             test -n "${_java_link}" && _buildArgs+=(--build-arg JAVA_LINK="${_java_link}")
             test -n "${VERBOSE}" && _buildArgs+=(--build-arg VERBOSE="true")
             test -n "${PING_IDENTITY_SNAPSHOT}" && _buildArgs+=(--build-arg SNAPSHOT_URL="${snapshot_url}")
+            # BuildKit resolves generators itself and ignores Docker CLI --config.
+            # Use the already-authenticated Hub config for the native SBOM scanner;
+            # subsequent ECR pushes continue to use the default registry config.
+            _buildEnv=(env "DOCKER_BUILDKIT=${DOCKER_BUILDKIT}")
+            # docker_config_hub_dir is initialized by ci_tools.lib.sh.
+            # shellcheck disable=SC2154
+            test -n "${_sbom_artifact}" && _buildEnv+=("DOCKER_CONFIG=${docker_config_hub_dir}")
             # Word-split is expected behavior for $_dependencies (list of
             # --build-arg tokens). Disable shellcheck.
             # shellcheck disable=SC2086
-            ${dryRun} env DOCKER_BUILDKIT=${DOCKER_BUILDKIT} docker image build \
+            ${dryRun} "${_buildEnv[@]}" docker image build \
                 "${_buildArgs[@]}" \
                 ${_dependencies} \
                 -f "${CI_PROJECT_DIR}/${productToBuild}/Dockerfile" \
@@ -301,6 +325,17 @@ for _version in ${versionsToBuild}; do
                 _result=PASS
                 if test -z "${IS_LOCAL_BUILD}"; then
                     exec_cmd_or_fail docker push "${_image}"
+                    if test -n "${_sbom_artifact}"; then
+                        test -z "${CI_COMMIT_SHA}" && echo_red "CI_COMMIT_SHA is required for SBOM provenance" && exit 1
+                        "${CI_SCRIPTS_DIR}/product_sbom.sh" export \
+                            --archive "${_sbom_archive}" \
+                            --output "${_sbom_artifact}" \
+                            --arch "${ARCH}" \
+                            --source-image "${_image}" \
+                            --source-revision "${CI_COMMIT_SHA}" \
+                            --build-revision "${GIT_REV_MED}" || exit 1
+                        rm -f "${_sbom_archive}"
+                    fi
                     if test -n "${PING_IDENTITY_SNAPSHOT}" && test "${_jvm}" = "al25"; then
                         _snap_date="$(date "+%m%d%Y")"
                         exec_cmd_or_fail docker tag "${_image}" "${FOUNDATION_REGISTRY}/${productToBuild}:latest-${ARCH}-${_snap_date}"
