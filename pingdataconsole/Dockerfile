@@ -304,6 +304,9 @@ ARG IMAGE_GIT_REV=""
 ARG DATE
 ARG VERSION
 
+#-- Exact container image build-variant identifier (<product-version>-<shim-long-tag>-<JVM-id>),
+#-- automatically set at build time for image metadata and startup/reporting information;
+#-- not used to configure the product version
 ENV IMAGE_VERSION=${IMAGE_VERSION} \
     IMAGE_GIT_REV=${IMAGE_GIT_REV} \
     DATE=${DATE} \

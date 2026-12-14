@@ -186,6 +186,9 @@ ENV IN_DIR=${BASE}/in \
     PING_PRODUCT_VALIDATION=true \
 
 # Image version and git revision, set by build process of the docker build
+#-- Exact container image build-variant identifier (<product-version>-<shim-long-tag>-<JVM-id>),
+#-- automatically set at build time for image metadata and startup/reporting information;
+#-- not used to configure the product version
     IMAGE_VERSION=${IMAGE_VERSION} \
     IMAGE_GIT_REV=${IMAGE_GIT_REV} \
     DATE=${DATE} \
