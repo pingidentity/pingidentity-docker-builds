@@ -223,7 +223,8 @@ for version in ${versions_to_deploy}; do
                         platform_digest=$(printf '%s\n' "${image_manifest}" | jq -r --arg arch "${docker_arch}" \
                             '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | if length == 1 then .[0].digest else empty end')
                         test -z "${platform_digest}" && echo_red "Expected one ${docker_arch} image manifest in ${current_image}" && exit 1
-                        current_image="${current_image}@${platform_digest}"
+                        # Use repository@digest; tag@digest still resolves the tagged index.
+                        current_image="${target_registry_url}/${product_to_deploy}@${platform_digest}"
                     fi
                     images_list="${images_list:+${images_list} }${current_image}"
                     echo "Image verified: ${current_image}"
