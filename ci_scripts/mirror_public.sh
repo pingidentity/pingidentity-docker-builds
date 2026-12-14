@@ -45,6 +45,8 @@ git config --local --unset-all http.https://github.com/.extraheader 2> /dev/null
 auth_header=$(printf 'x-access-token:%s' "${MIRROR_TOKEN}" | base64 | tr -d '\n')
 git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic ${auth_header}"
 unset auth_header MIRROR_TOKEN
+header_count=$(git config --includes --get-all http.https://github.com/.extraheader | wc -l | tr -d ' ')
+test "${header_count}" != "1" && echo_red "Expected exactly one public authorization header; found ${header_count}" && exit 1
 
 push_refs="${source_ref}:${source_ref}"
 test "${source_name}" != "master" && push_refs="${push_refs} refs/remotes/origin/master:refs/heads/master"
