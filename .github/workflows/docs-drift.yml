@@ -10,10 +10,10 @@ name: docs generation (drift smoke)
 # publish_portal_docs.sh). Renamed "docs generation" rather than "deploy
 # docs" for exactly that reason (PDI-2408).
 #
-# Triggers: master push + tags (GitLab p.github rules: master or
-# YYYY.?-style release tag), manual dispatch, and a weekly schedule (the
-# GitLab job rode the per-push pipeline; standalone scheduling keeps a
-# periodic signal without full product builds).
+# Triggers: relevant master changes, manual dispatch, and a weekly schedule.
+# Docs are commit-content driven; release tags run the mirror but need not
+# regenerate identical generated pages. Standalone scheduling keeps a periodic
+# signal without full product builds.
 
 on:
   workflow_dispatch:

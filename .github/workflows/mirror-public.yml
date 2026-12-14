@@ -1,0 +1,64 @@
+name: Public mirror (PDI-2408)
+
+# Replaces the push portion of GitLab p.github. Documentation generation stays
+# in docs-drift.yml. Keep both mirrors running through dual-run cutover.
+on:
+  push:
+    branches: [master]
+    tags:
+      - '[0-9][0-9][0-9][0-9]*'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Release tag or master to mirror
+        required: true
+        type: string
+        default: master
+      dry_run:
+        description: Negotiate the push without changing public refs
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# Tag runs also advance master: serialize every mirror operation to avoid a
+# stale tag run pushing an older checkout over a newer one.
+concurrency:
+  group: public-mirror
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-24.04
+    environment: docker-builds-test
+    timeout-minutes: 15
+    if: >-
+      !contains(github.event.head_commit.message, '[skip products]') &&
+      !contains(github.ref_name, '[skip deploy]') &&
+      !contains(github.ref_name, '--snapshot')
+    steps:
+      - name: Mint a token scoped only to the public mirror
+        id: mirror
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.MIRROR_BOT_APP_ID }}
+          private-key: ${{ secrets.MIRROR_BOT_APP_PRIVATE_KEY }}
+          owner: pingidentity
+          repositories: pingidentity-docker-builds
+          permission-contents: write
+          permission-workflows: write
+
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref || github.ref_name }}
+          fetch-depth: 0
+
+      - name: Mirror selected ref and verify public object IDs
+        env:
+          MIRROR_TOKEN: ${{ steps.mirror.outputs.token }}
+          PUBLIC_REPOSITORY: pingidentity/pingidentity-docker-builds
+          SOURCE_REF: ${{ inputs.ref || github.ref_name }}
+          MIRROR_DRY_RUN: ${{ inputs.dry_run || false }}
+        run: ci_scripts/mirror_public.sh

@@ -10,7 +10,8 @@ name: docker-builds CI
 #   test.smoke (intel./arm.t.*)  → smoke (needs: build)
 #   test.integration             → integration (needs: build; pool namespaces)
 #   deploy (d.*)                 → deploy (needs: build; ECR→Hub/Artifactory)
-#   publish (p.github)           → deferred: needs mirror-bot App (DEVHELP-48268)
+#   publish (p.github push)      → mirror-public.yml (dual-run with GitLab)
+#   publish (p.github docs)      → docs-drift.yml
 #   archive (a.*)                → archive (Hub→Artifactory; scheduled)
 #   final (cleanup_*)            → in-pool cleanup inside test jobs (pool model)
 #
