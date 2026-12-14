@@ -210,7 +210,21 @@ for version in ${versions_to_deploy}; do
                 for arch in $(_getAllArchsForJVM "${jvm}"); do
                     current_image="${target_registry_url}/${product_to_deploy}:${version}-${shim_long_tag}-${jvm}-${arch}-edge"
                     #Verify the image exists on the target_registry
-                    exec_cmd_or_fail docker --config "${docker_config_dir}" manifest inspect "${current_image}"
+                    image_manifest=$(docker --config "${docker_config_dir}" manifest inspect "${current_image}") || exit $?
+                    printf '%s\n' "${image_manifest}"
+                    # BuildKit arch tags are OCI indexes (image + provenance). The legacy
+                    # manifest CLI requires their platform image digest, not the index.
+                    if printf '%s\n' "${image_manifest}" | jq -e 'has("manifests")' > /dev/null; then
+                        case "${arch}" in
+                            x86_64) docker_arch="amd64" ;;
+                            aarch64) docker_arch="arm64" ;;
+                            *) echo_red "Unsupported architecture: ${arch}" && exit 1 ;;
+                        esac
+                        platform_digest=$(printf '%s\n' "${image_manifest}" | jq -r --arg arch "${docker_arch}" \
+                            '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $arch)] | if length == 1 then .[0].digest else empty end')
+                        test -z "${platform_digest}" && echo_red "Expected one ${docker_arch} image manifest in ${current_image}" && exit 1
+                        current_image="${current_image}@${platform_digest}"
+                    fi
                     images_list="${images_list:+${images_list} }${current_image}"
                     echo "Image verified: ${current_image}"
                 done # iterating over architectures
