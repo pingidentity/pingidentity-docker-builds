@@ -131,6 +131,9 @@ if test -n "${sprint_git_tag}"; then
         echo "ERROR: ci_scripts/jvms.json not found on the invoking ref (${CI_COMMIT_REF_NAME:-checkout}); JVM-id validation against SPRINT-${sprint_git_tag} is not possible. Use a ref that contains the jvm catalog." &&
         exit 1
     _jvm_versions_before_checkout=$(cat "${CI_PROJECT_DIR}/ci_scripts/jvms.json")
+    test "${?}" != "0" && echo "ERROR: Failed to capture the invoking ref's ci_scripts/jvms.json" && exit 1
+    _ci_tools_before_checkout=$(cat "${CI_PROJECT_DIR}/ci_scripts/ci_tools.lib.sh")
+    test "${?}" != "0" && echo "ERROR: Failed to capture the invoking ref's ci_scripts/ci_tools.lib.sh" && exit 1
     # This places the local repository in a detached HEAD state.
     git checkout "SPRINT-${sprint_git_tag}"
     test "${?}" != "0" && echo "ERROR: Failed to checkout SPRINT branch reference 'SPRINT-${sprint_git_tag}'" && exit 1
@@ -141,8 +144,12 @@ if test -n "${sprint_git_tag}"; then
     else
         echo "WARNING: JVM '${jvm_id}' is not defined in SPRINT-${sprint_git_tag} ci_scripts/jvms.json."
         echo "WARNING: Falling back to the invoking ref's ci_scripts/jvms.json so the build can proceed."
+        echo "WARNING: Also using the invoking ref's ci_scripts/ci_tools.lib.sh JVM helper mappings."
         echo "WARNING: The JVM binary version baked into this image may differ from what SPRINT-${sprint_git_tag} shipped."
         printf '%s\n' "${_jvm_versions_before_checkout}" > "${CI_PROJECT_DIR}/ci_scripts/jvms.json"
+        test "${?}" != "0" && echo "ERROR: Failed to restore the invoking ref's ci_scripts/jvms.json" && exit 1
+        printf '%s\n' "${_ci_tools_before_checkout}" > "${CI_PROJECT_DIR}/ci_scripts/ci_tools.lib.sh"
+        test "${?}" != "0" && echo "ERROR: Failed to restore the invoking ref's ci_scripts/ci_tools.lib.sh" && exit 1
     fi
 fi
 

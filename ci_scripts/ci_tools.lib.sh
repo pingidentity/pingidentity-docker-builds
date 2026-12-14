@@ -236,8 +236,9 @@ _getShimsToDeployForProductVersion() {
 # rl21 -> pingbase-java:ubi9-jdk21
 # alnoj -> pingbase:alpine3.24
 # al17/rl17 -> mapped like all other ids (CUSTOM_JVM_ID builds)
-# JDK tracks are explicitly listed (17/21/25, see ci_scripts/jvms.json
-# default_major) so a new track requires a conscious mapping change.
+# Catalog JDK tracks are explicitly listed (17/21/25, see ci_scripts/jvms.json
+# default_major); al11 is a custom-build-only exception, not a catalog/default track.
+# A new track requires a conscious mapping change.
 # default_major is consumed by the release skill until we move away from
 # sprint releases; it is not consumed by any script.
 # Base images are published by the base image pipeline to Docker Hub
@@ -253,7 +254,7 @@ _getBaseImageForJVM() {
 
     case "${1}" in
         alnoj) echo "${BASE_REGISTRY}/pingbase:alpine3.24" ;;
-        al17 | al21 | al25) echo "${BASE_REGISTRY}/pingbase-java:alpine3.24-jdk${1#al}" ;;
+        al11 | al17 | al21 | al25) echo "${BASE_REGISTRY}/pingbase-java:alpine3.24-jdk${1#al}" ;;
         rl17 | rl21 | rl25) echo "${BASE_REGISTRY}/pingbase-java:ubi9-jdk${1#rl}" ;;
         *) echo_red "ERROR: No base image mapping for jvm ID ${1}." && exit 1 ;;
     esac
@@ -273,7 +274,7 @@ _getJavaLinkForJVM() {
 
     case "${1}" in
         alnoj) ;;
-        al17 | al21 | al25) echo "/usr/lib/jvm/bellsoft-java${1#al}-lite" ;;
+        al11 | al17 | al21 | al25) echo "/usr/lib/jvm/bellsoft-java${1#al}-lite" ;;
         rl17 | rl21 | rl25)
             test -z "${ARCH}" && echo_red "ERROR: _getJavaLinkForJVM requires ARCH for rl ids." && exit 1
             echo "/usr/lib/jvm/bellsoft-java${1#rl}-lite.${ARCH}"
