@@ -9,7 +9,7 @@ name: docker-builds CI
 #   products (intel./arm.b.*)    → build (matrix per product)
 #   test.smoke (intel./arm.t.*)  → smoke (needs: build)
 #   test.integration             → integration (needs: build; pool namespaces)
-#   deploy (d.*)                 → deploy (needs: build; ECR→Hub/Artifactory)
+#   deploy (d.*)                 → deploy (needs: deploy-gate; ECR→Hub/Artifactory)
 #   publish (p.github push)      → mirror-public.yml (dual-run with GitLab)
 #   publish (p.github docs)      → docs-drift.yml
 #   archive (a.*)                → archive (Hub→Artifactory; scheduled)
@@ -32,7 +32,7 @@ on:
         type: string
         default: ''
       run_smoke:
-        description: Run smoke tests for built products
+        description: Run required smoke tests; false is an explicit deploy-test bypass
         required: false
         type: boolean
         default: true
@@ -115,6 +115,8 @@ jobs:
         run: ci_scripts/shellcheck.sh
       - name: shfmt
         run: ci_scripts/shfmt.sh --diff
+      - name: Deployment gate tests
+        run: ci_scripts/test_deploy_gate.sh
 
   init-guards:
     name: Init guards (conflict markers + jvm arch drift)
@@ -381,12 +383,38 @@ jobs:
       expected_arch: ${{ matrix.arch }}
 
   ###################################################################
-  # deploy — d.* jobs: push ECR → Docker Hub + Artifactory + cosign
+  # deploy gate — aggregate both architecture test matrices before publishing.
+  # always() allows the gate to inspect failed tests. Its own build-result
+  # condition prevents execution when builds failed. Disabled integration is
+  # skipped and explicitly allowed by the script; run_smoke=false is the sole
+  # deliberate bypass for the otherwise required smoke matrices.
+  ###################################################################
+  deploy-gate:
+    name: Verify required tests before publication
+    if: ${{ always() && inputs.run_deploy == true && needs.select.outputs.any == 'true' && github.ref_name == 'master' && needs.build.result == 'success' }}
+    needs: [select, build, smoke, integration]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      RUN_SMOKE: ${{ inputs.run_smoke }}
+      SMOKE_RESULT: ${{ needs.smoke.result }}
+      RUN_INTEGRATION: ${{ inputs.run_integration }}
+      INTEGRATION_RESULT: ${{ needs.integration.result }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {fetch-depth: 1}
+      - name: Check aggregate test results
+        run: ci_scripts/check_deploy_gate.sh
+
+  ###################################################################
+  # deploy — d.* jobs: push ECR → Docker Hub + Artifactory + cosign.
+  # All registry publication, signing, and attestation happens only here or in
+  # archive; deploy-gate must succeed before this job starts.
   ###################################################################
   deploy:
     name: deploy ${{ matrix.product }}
     if: ${{ inputs.run_deploy == true && needs.select.outputs.any == 'true' && github.ref_name == 'master' }}
-    needs: [select, build]
+    needs: [select, deploy-gate]
     strategy:
       fail-fast: false
       matrix:
